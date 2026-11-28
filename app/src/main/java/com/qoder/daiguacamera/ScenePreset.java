@@ -129,6 +129,9 @@ public class ScenePreset {
             new ScenePreset("sunset", "日落", "保留天空层次，标准曝光", true, 100, ns(1 / 800.0), 0f, 4000, false, CaptureParams.FOCUS_INFINITY, 0f),
             new ScenePreset("afterglow", "晚霞", "提亮云彩，色彩更透", true, 100, ns(1 / 500.0), 0.3f, 4500, false, CaptureParams.FOCUS_INFINITY, 0f),
             new ScenePreset("moon", "月亮", "快速门+低 ISO，别把月亮拍爆", true, 100, ns(1 / 4000.0), -1.3f, 4500, false, CaptureParams.FOCUS_INFINITY, 0f),
+            // 拍月面环形山：月亮本身是阳光直射，曝光按“白天”来算，只是背景是夜空
+            new ScenePreset("moon_crater_night", "环形山·夜", "夜空中的月亮最亮，压曝光保环形山阴影", true, 100, ns(1 / 4000.0), -1.7f, 4600, false, CaptureParams.FOCUS_INFINITY, 0f),
+            new ScenePreset("moon_crater_dawn", "环形山·晨", "清晨低空月光偏暗，稍加曝光补回环形山", true, 100, ns(1 / 2500.0), -1.0f, 5200, false, CaptureParams.FOCUS_INFINITY, 0f),
             new ScenePreset("stars", "星空", "高 ISO 长曝光，对焦无穷远", true, 3200, ns(3.2), 0f, 3800, false, CaptureParams.FOCUS_INFINITY, 0f),
             new ScenePreset("night", "夜景", "保快门控噪点，略欠曝保灯光", true, 800, ns(1 / 30.0), -0.3f, 3800, false, CaptureParams.FOCUS_AUTO, 0f),
             new ScenePreset("night_portrait", "夜景人像", "拉高 ISO 保快门，人脸不发黑", true, 1600, ns(1 / 30.0), 0.3f, 4000, false, CaptureParams.FOCUS_AUTO, 0f),

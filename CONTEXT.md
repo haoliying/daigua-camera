@@ -1,7 +1,7 @@
 # 呆瓜相机 · 项目上下文
 
 > 这份文档是项目交接/上下文快照，记录当前状态、设计决策、构建发布流程和待办。
-> 最近更新：2026-11-21（对应 v1.27，versionCode 28）。
+> 最近更新：2026-11-28（对应 v1.28，versionCode 29）。
 
 ---
 
@@ -11,7 +11,7 @@
 - 包名：`com.qoder.daiguacamera`
 - 最低系统：Android 7.0（API 24），targetSdk 34
 - 构建方式：**免 Gradle**，直接用 Android SDK 的 aapt2 / javac / d8 / zipalign / apksigner
-- 签名：仓库内 `debug.keystore`（debug 签名，仅供安装测试，不能上架）
+- 签名：仓库内 `debug.keystore`（debug 签名，仅供安装测试，不能上架）。注意：`*.keystore` 在 `.gitignore` 里，密钥不进仓库；换环境构建会生成新密钥，签名会变，需先卸载旧版
 - 语言：Java + OpenGL ES 2.0（Camera2 预览/录像实时滤镜）
 
 ## 2. 技术架构
@@ -23,7 +23,7 @@
 | `CartoonRenderer.java` | EGL + GLES 渲染：相机纹理 → 风格着色器 → 预览/编码器 Surface，另含构图分析帧、小精灵、预览帧抓取 |
 | `SpriteShaders.java` / `SpriteSystem.java` | 小精灵（可互动的卡通景物）着色器与粒子系统 |
 | `CompositionAdvisor.java` / `CompositionOverlay.java` | 构图助手：网格、主体/人脸框、地平线、构图建议、逆光动作；叠加层按取景区域绘制 |
-| `ScenePreset.java` / `SceneStore.java` | 傻瓜模式 38 个内置场景 + 用户自定义场景的持久化 |
+| `ScenePreset.java` / `SceneStore.java` | 傻瓜模式 40 个内置场景 + 用户自定义场景的持久化 |
 | `StylePreset.java` | 卡通风格参数表 |
 | `CaptureParams.java` / `MediaAdjust.java` / `NegativeParams.java` / `AdjustPreset.java` / `AdjustStore.java` | 拍摄参数、调色参数、底片参数及其持久化 |
 | `GalleryProcessor.java` | 相册侧图片/视频处理：卡通化、调色、底片转正、EXIF 方向、软件变焦裁切、保存到系统相册 |
@@ -36,12 +36,12 @@
 - 触摸、对焦圈、构图叠加、小精灵都按同一块 `previewL/T/R/B` 区域换算；点在黑边上不触发对焦。
 - 构图分析帧和分析用的相机画面保持同一视野（含软件变焦裁切），人脸框/对焦点坐标一致。
 
-## 3. 当前版本状态（v1.27）
+## 3. 当前版本状态（v1.28）
 
-- 版本：`versionName 1.27` / `versionCode 28`
-- 内置场景：**38 个**（含「日常」「自动场景」两个固定预设）；参数已按手机主摄（约 f/1.8）重校，兼容华为常见机型，LEGACY 机型自动降级为 AE+EV
-- APK SHA-256：`c03c3b4f54db66f08d9ab5df9102be205c6d6a3bee8b10a406d5b432ceca09f5`
-- 手册 PDF SHA-256：`bd83d00323138f0503a586620da4b7bb518831fc74f50fb1d1d292c0f64bdd60`
+- 版本：`versionName 1.28` / `versionCode 29`
+- 内置场景：**40 个**（含「日常」「自动场景」两个固定预设）；参数已按手机主摄（约 f/1.8）重校，兼容华为常见机型，LEGACY 机型自动降级为 AE+EV；v1.28 新增 环形山·夜 / 环形山·晨
+- APK SHA-256：`c8f0993977aa0ba05b0885527209d32f3fc3230418591c0c79d9c84e747e9107`
+- 手册 PDF SHA-256：`702ae58b55c74d3d2bf024e11106f5af2dfeb97bee80b99577b481dccc55e163`
 
 ## 4. 近期版本演进
 
@@ -57,6 +57,7 @@
   - 预览看门狗：3.5 秒无画面先全自动重试，再不行重建预览会话
   - 手动曝光预览补 `SENSOR_FRAME_DURATION`
 - **v1.27** 重新校准 38 个场景曝光（按手机 f/1.8 EV 对齐），需要慢门/高速快门的场景才手动曝光，其余改为自动曝光 + EV；新增 LEGACY 机型降级与 AWB OFF 能力检测
+- **v1.28** 新增 环形山·夜 / 环形山·晨 两个月面场景（40 个场景）
 
 ## 5. 构建流程
 

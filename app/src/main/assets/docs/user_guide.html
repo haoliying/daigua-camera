@@ -32,13 +32,13 @@ strong { color: #ffffff; }
 </head>
 <body><main>
 <h1 id="呆瓜相机--操作手册">呆瓜相机 · 操作手册</h1>
-<p>适用版本：<strong>v1.27</strong>（versionCode 28）<br />
+<p>适用版本：<strong>v1.28</strong>（versionCode 29）<br />
 系统要求：Android 7.0 及以上<br />
 包名：<code>com.qoder.daiguacamera</code></p>
 <hr />
 <h2 id="1-安装与首次启动">1. 安装与首次启动</h2>
 <ol>
-<li>安装 <code>daigua-camera-v1.27.apk</code>。如果手机提示“未知来源”，允许当前文件管理器安装即可。</li>
+<li>安装 <code>daigua-camera-v1.28.apk</code>。如果手机提示“未知来源”，允许当前文件管理器安装即可。</li>
 <li>首次打开会申请 <strong>相机</strong> 和 <strong>麦克风</strong> 权限：
 <ul>
 <li>相机：必需，否则无法预览和拍摄。</li>
@@ -46,6 +46,7 @@ strong { color: #ffffff; }
 </ul></li>
 <li>Android 9 及以下在第一次保存照片/视频时会再申请一次存储权限，允许后才能写入相册。</li>
 <li>从 v1.6 及更早版本升级（旧包名 <code>com.qoder.cartooncamera</code>）需要先卸载旧版；v1.7 起包名已统一，可直接覆盖安装。</li>
+<li><strong>v1.28 使用新的调试签名</strong>：如果从 v1.27 及更早版本覆盖安装时提示签名冲突，先卸载旧版再装。应用内的模式、场景等设置会重置，相册里的照片视频不受影响。</li>
 </ol>
 <hr />
 <h2 id="2-界面一览">2. 界面一览</h2>
@@ -96,7 +97,7 @@ strong { color: #ffffff; }
 <ul>
 <li><strong>普通</strong>：全自动曝光、白平衡和对焦，开箱即用。</li>
 <li><strong>专业</strong>：点右侧「专业参数」，可手动设置 ISO、快门、曝光补偿、白平衡、对焦；录像快门最长 1/30 秒，超过会自动限制，保证画面流畅不掉帧。</li>
-<li><strong>傻瓜</strong>：38 个场景任选，点场景名切换，和拍照共用同一套场景参数。</li>
+<li><strong>傻瓜</strong>：40 个场景任选，点场景名切换，和拍照共用同一套场景参数。</li>
 <li>「底片」只在拍照模式提供，录像下不显示。</li>
 </ul></li>
 <li>点一次快门开始录制，顶部出现红点和计时。</li>
@@ -156,15 +157,15 @@ strong { color: #ffffff; }
 <p>调好后点「存为场景」，给这组参数起个名字，就会保存到傻瓜模式的场景列表里，以后一键复用。</p>
 <p>拍照完成后同样<strong>直接保存到相册</strong>，不再弹预览和“已保存”提示。打开「同时保存原素材」且风格不是「正常」时，会存两张：一张相机原图（文件名带 <code>_原图</code>），一张叠加风格的成品；「正常」风格只存一张。</p>
 <h3 id="43-傻瓜">4.3 傻瓜</h3>
-<p>内置 38 个场景，最前面两个是固定预设：</p>
+<p>内置 40 个场景，最前面两个是固定预设：</p>
 <ul>
 <li><strong>日常</strong>：就是普通拍摄，全自动，拿起就拍（傻瓜模式的默认项）</li>
 <li><strong>自动场景</strong>：自动看环境亮度和机身动静，暗光切夜景、运动切运动模式，其余交给普通自动；设备不支持场景模式时等同于普通自动</li>
 </ul>
-<p>其余 36 个场景按类别大致分为：</p>
+<p>其余 38 个场景按类别大致分为：</p>
 <ul>
 <li>一天里的光线：清晨、中午、傍晚</li>
-<li>风光与夜景：日出、日落、晚霞、月亮、星空、夜景、夜景人像、烟花、灯、舞台</li>
+<li>风光与夜景：日出、日落、晚霞、月亮、环形山·夜、环形山·晨、星空、夜景、夜景人像、烟花、灯、舞台</li>
 <li>自然：大海、瀑布、远山、云、树、阴天、丁达尔、雾、彩虹</li>
 <li>天气：雨滴、雨天、长雨丝、雪花、雪天、雪景</li>
 <li>人像与静物：人像、逆光、室内、宠物、美食、花、树叶、文档</li>
@@ -544,7 +545,7 @@ Android 9 及以下需要存储权限；同时确认手机剩余空间充足。<
 <hr />
 <h2 id="12-版本与反馈">12. 版本与反馈</h2>
 <ul>
-<li>当前版本：v1.27（versionCode 28）</li>
+<li>当前版本：v1.28（versionCode 29）</li>
 <li>内置文档：点顶部「说明」，可离线查看 <strong>操作手册</strong> 和 <strong>更新说明</strong>，内容随 APK 一起安装</li>
 <li>历史更新：<a href="changelog.html">CHANGELOG.md</a></li>
 <li>项目与下载：<a href="https://github.com/haoliying/daigua-camera">https://github.com/haoliying/daigua-camera</a></li>

@@ -34,7 +34,7 @@ public final class LlmClient {
 
         String image = "data:image/jpeg;base64,"
                 + Base64.encodeToString(jpeg, Base64.NO_WRAP);
-        String text = request(cfg, buildPrompt(hint, pointU, pointV), image, 520);
+        String text = request(cfg, buildPrompt(hint, pointU, pointV), image, 360);
         return parseGuide(text, hint, pointU, pointV,
                 curZoom, minZoom, maxZoom, imageWidth, imageHeight);
     }
@@ -190,7 +190,9 @@ public final class LlmClient {
             content.put(new JSONObject().put("type", "text").put("text", prompt));
             if (imageDataUrl != null) {
                 content.put(new JSONObject().put("type", "image_url")
-                        .put("image_url", new JSONObject().put("url", imageDataUrl)));
+                        .put("image_url", new JSONObject().put("url", imageDataUrl)
+                                // 构图判断不需要高分辨率，low 明显更快也更省
+                                .put("detail", "low")));
             }
             JSONArray messages = new JSONArray();
             messages.put(new JSONObject().put("role", "user").put("content", content));

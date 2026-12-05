@@ -436,8 +436,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
         aiBtn = circleButton("AI", 11, 40);
         aiBtn.setAlpha(0.42f);
-        aiBtn.setContentDescription("大模型构图引导：点击设置");
-        aiBtn.setOnClickListener(v -> showAiDialog());
+        aiBtn.setContentDescription("AI 构图引导：点击开关，长按设置");
+        aiBtn.setOnClickListener(v -> {
+            if (llmConfig == null || !llmConfig.ready()) {
+                showAiDialog();
+                return;
+            }
+            setAiOn(!aiOn, true);
+        });
+        aiBtn.setOnLongClickListener(v -> {
+            showAiDialog();
+            return true;
+        });
         LinearLayout.LayoutParams aiLp = new LinearLayout.LayoutParams(dp(40), dp(40));
         aiLp.leftMargin = dp(6);
         topBar.addView(aiBtn, aiLp);
@@ -1232,8 +1242,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         boolean photo = captureMode == MODE_PHOTO;
         aiBtn.setAlpha(aiOn ? 1f : (photo ? 0.42f : 0.22f));
         aiBtn.setContentDescription(aiOn
-                ? "AI 构图引导：已开启，点击设置"
-                : "AI 构图引导：点击设置");
+                ? "AI 构图引导：已开启，点击关闭，长按设置"
+                : "AI 构图引导：点击开启，长按设置");
     }
 
     private void stopAi(boolean announce) {
@@ -1299,7 +1309,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 .setMessage("1. 轻点画面里要拍的主角（人、宠物、物体都可以），出现十字标记即为选中。\n\n"
                         + "2. 等几秒，AI 会框出主角和建议位置，并在画面边缘用箭头提示手机该往哪边移。\n\n"
                         + "3. 按箭头移动手机，位置大致对上后会自动变焦；出现绿色「构图已就位 · 可以拍摄」并震动时，按快门即可。\n\n"
-                        + "点错了不要紧，再点一下画面就能重新选主角。")
+                        + "点错了不要紧，再点一下画面就能重新选主角。\n\n"
+                        + "不想用时，点一下顶部「AI」即可关闭；长按「AI」可修改接口配置。")
                 .setPositiveButton("知道了", null)
                 .show();
     }
@@ -1314,6 +1325,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         state.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         state.setTextColor(aiOn ? 0xFFFF8FA3 : 0xFF9AA0B2);
         box.addView(state, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        final Switch sw = new Switch(this);
+        sw.setText("启用 AI 构图引导（拍照）");
+        sw.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        sw.setTextColor(0xFFE9EAF2);
+        sw.setChecked(aiOn);
+        LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        swLp.topMargin = dp(12);
+        box.addView(sw, swLp);
 
         box.addView(sectionLabel("接口地址（OpenAI 兼容 /chat/completions）"));
         final EditText urlEt = new EditText(this);
@@ -1338,15 +1358,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         modelEt.setText(llmConfig == null ? LlmConfig.DEFAULT_MODEL : llmConfig.model);
         box.addView(modelEt, new LinearLayout.LayoutParams(MATCH, WRAP));
 
-        final Switch sw = new Switch(this);
-        sw.setText("启用 AI 构图引导（拍照）");
-        sw.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        sw.setTextColor(0xFFE9EAF2);
-        sw.setChecked(aiOn);
-        LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(MATCH, WRAP);
-        swLp.topMargin = dp(12);
-        box.addView(sw, swLp);
-
         TextView tip = new TextView(this);
         tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         tip.setTextColor(0xFF9AA0B2);
@@ -1370,6 +1381,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 .create();
         dlg.setOnShowListener(d -> {
             dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                boolean want = sw.isChecked();
+                if (!want) {
+                    // 关闭不依赖配置是否完整，避免“填错了就关不掉”
+                    dlg.dismiss();
+                    setAiOn(false, false);
+                    toast("AI 构图已关闭");
+                    return;
+                }
                 LlmConfig c = readLlmFields(urlEt, keyEt, modelEt);
                 String err = validateLlm(c);
                 if (err != null) {
@@ -1378,16 +1397,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 }
                 c.save(this);
                 llmConfig = c;
-                boolean want = sw.isChecked();
                 dlg.dismiss();
-                if (want) {
-                    // 失败时 setAiOn 自己会说明原因，不要再盖一句“已保存”
-                    if (setAiOn(true, true)) toast("大模型配置已保存 · AI 构图已开启");
-                    else toast("大模型配置已保存");
-                } else {
-                    setAiOn(false, false);
-                    toast("大模型配置已保存");
-                }
+                // 失败时 setAiOn 自己会说明原因，不要再盖一句“已保存”
+                if (setAiOn(true, true)) toast("大模型配置已保存 · AI 构图已开启");
+                else toast("大模型配置已保存");
             });
             dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
                 LlmConfig c = readLlmFields(urlEt, keyEt, modelEt);

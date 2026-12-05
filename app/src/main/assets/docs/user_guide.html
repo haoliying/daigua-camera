@@ -32,13 +32,13 @@ strong { color: #ffffff; }
 </head>
 <body><main>
 <h1 id="呆瓜相机--操作手册">呆瓜相机 · 操作手册</h1>
-<p>适用版本：<strong>v1.31</strong>（versionCode 32）<br />
+<p>适用版本：<strong>v1.32</strong>（versionCode 33）<br />
 系统要求：Android 7.0 及以上<br />
 包名：<code>com.qoder.daiguacamera</code></p>
 <hr />
 <h2 id="1-安装与首次启动">1. 安装与首次启动</h2>
 <ol>
-<li>安装 <code>daigua-camera-v1.31.apk</code>。如果手机提示“未知来源”，允许当前文件管理器安装即可。</li>
+<li>安装 <code>daigua-camera-v1.32.apk</code>。如果手机提示“未知来源”，允许当前文件管理器安装即可。</li>
 <li>首次打开会申请 <strong>相机</strong> 和 <strong>麦克风</strong> 权限：
 <ul>
 <li>相机：必需，否则无法预览和拍摄。</li>
@@ -70,7 +70,7 @@ strong { color: #ffffff; }
 </tr>
 <tr class="odd">
 <td>AI（左，构图右侧）</td>
-<td>AI 构图引导：点一下打开设置并开关（拍照时用大模型分析构图）；开启后轻点画面选定主角</td>
+<td>AI 构图引导：点一下开关，长按打开设置（拍照时用大模型分析构图）；开启后轻点画面选定主角</td>
 </tr>
 <tr class="even">
 <td>说明（右）</td>
@@ -416,21 +416,21 @@ strong { color: #ffffff; }
 <p>顶部「AI」按钮把本机构图助手升级为<strong>大模型构图引导</strong>：由你配置的视觉大模型判断主角位置和最佳构图，再一步步引导你把手机挪到位、自动变焦，最后提醒按快门。只在<strong>拍照</strong>时可用。</p>
 <p><strong>第一次使用：配置大模型</strong></p>
 <ol>
-<li>点顶部「AI」，弹出设置窗口，填写三项：
+<li>未配置时点顶部「AI」会自动弹出设置窗口（已配置后点一下是开关，长按才进设置），填写三项：
 <ul>
 <li><strong>服务地址</strong>：兼容 OpenAI Chat Completions 的接口地址，例如 <code>https://api.openai.com/v1</code>（只接受 https；程序会自动补上 <code>/chat/completions</code>）。</li>
 <li><strong>API Key</strong>：你的服务密钥，形如 <code>sk-...</code>。</li>
 <li><strong>模型</strong>：支持看图的模型名，默认 <code>gpt-4o-mini</code>，可改成你服务商提供的其它视觉模型（如 <code>gpt-4o</code>、<code>qwen-vl-max</code> 等，只要接口兼容）。</li>
 </ul></li>
 <li>点「测试连接」会发一条最小的文字请求，返回「OK」即表示地址、密钥、模型可用；失败会提示具体原因（鉴权失败、地址不存在、限流、服务端错误等）。</li>
-<li>打开「启用 AI 构图引导（拍照）」后点「保存」。之后点「AI」按钮即可快速开关，长按/再点进窗口可修改配置。</li>
+<li>打开<strong>窗口最上面</strong>的「启用 AI 构图引导（拍照）」后点「保存」。之后点「AI」按钮即可快速开关，长按「AI」修改配置。</li>
 <li>密钥只保存在本机应用私有空间，不会上传到别处，也不会写进日志。窗口底部会提示：<strong>分析时会把当前画面压缩后发到你配置的服务，可能产生费用</strong>；只在开启 AI 构图时才会联网。</li>
 </ol>
 <p><strong>拍摄时怎么用</strong></p>
 <ol>
-<li>点顶部「AI」打开设置，把「启用 AI 构图引导（拍照）」打开后点「保存」。如果当前停在录像，会自动切到拍照；第一次开启会弹出一个三步小教程，看完点「知道了」。</li>
+<li>点顶部「AI」直接开启（配置好之后）；还没配置过会自动打开设置窗，填好后打开最上面的「启用 AI 构图引导（拍照）」再点「保存」。长按「AI」可随时修改配置。如果当前停在录像，会自动切到拍照；第一次开启会弹出一个三步小教程，看完点「知道了」。</li>
 <li><strong>轻点画面里要拍的主角</strong>（人、宠物、物件都行），出现十字标记即已选定。没选之前，取景框底部会一直提示「轻点画面选定主角」，AI 也不会开始分析。</li>
-<li>选好后开始分析，画面顶部显示「分析中…」，完成后：
+<li>选好后开始分析，画面顶部会显示「AI 正在分析…」并每秒更新秒数；超过 15 秒会提示「网络慢，可点画面重试」。完成后：
 <ul>
 <li><strong>珊瑚色框</strong>标出识别到的主角，<strong>青色虚线框</strong>标出模型建议的最佳位置（构图就位后变实线绿色）。</li>
 <li>画面边缘出现箭头，配底部提示条：「向左 / 向右 / 向上 / 向下移动手机」「自动拉近 / 自动拉远」。</li>
@@ -586,6 +586,8 @@ Android 9 及以下需要存储权限；同时确认手机剩余空间充足。<
 风格、专业参数、场景、AI 配置等设置只保存在本机应用私有空间，卸载或换机不会同步。</p>
 <p><strong>AI 构图怎么用，怎么选主角</strong><br />
 开启后<strong>轻点取景画面</strong>，点哪里就以哪里作为主角（出现十字标记）。等几秒就会看到珊瑚色主角框、青色最佳位置框和边缘箭头，按箭头移动手机，到位后自动变焦，出现绿色「构图已就位」时按快门。点错了再点一下即可重选。</p>
+<p><strong>AI 构图怎么关掉</strong><br />
+点一下顶部「AI」按钮即可关闭（按钮变暗、取景框提示消失）。也可以长按「AI」进设置，把最上面的开关关掉后保存；即使接口 / Key 填错也能正常关闭。</p>
 <p><strong>AI 构图开了，下次进来又变回关闭</strong><br />
 v1.30 已修复：之前默认在录像模式下打开开关会失败且提示被覆盖。现在在录像下启用会自动切到拍照；开关状态同步保存，下次进入保持开启。若仍显示关闭，先点「AI」查看开关是否打开、配置是否完整。</p>
 <p><strong>提示「分析失败」怎么办</strong><br />
@@ -609,7 +611,7 @@ v1.30 已修复：之前默认在录像模式下打开开关会失败且提示�
 <hr />
 <h2 id="12-版本与反馈">12. 版本与反馈</h2>
 <ul>
-<li>当前版本：v1.31（versionCode 32）</li>
+<li>当前版本：v1.32（versionCode 33）</li>
 <li>内置文档：点顶部「说明」，可离线查看 <strong>操作手册</strong> 和 <strong>更新说明</strong>，内容随 APK 一起安装</li>
 <li>历史更新：<a href="changelog.html">CHANGELOG.md</a></li>
 <li>项目与下载：<a href="https://github.com/haoliying/daigua-camera">https://github.com/haoliying/daigua-camera</a></li>

@@ -3,6 +3,7 @@ package com.qoder.daiguacamera;
 import android.graphics.Bitmap;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import java.io.ByteArrayOutputStream;
 import java.util.concurrent.ExecutorService;
@@ -158,8 +159,8 @@ public class AiCompositionController {
 
         final int gen = ++generation;
         busy = true;
-        host.aiShowStatus(null, false);
         host.aiShowAnalyzing(true);
+        showProgress(gen);
 
         host.aiRequestFrame(new FrameCallback() {
             @Override
@@ -184,6 +185,24 @@ public class AiCompositionController {
         }, REQUEST_TIMEOUT_MS);
     }
 
+    /** 分析期间每秒刷新一次进度，避免长时间只有一句“正在分析”。 */
+    private void showProgress(final int gen) {
+        final long start = SystemClock.elapsedRealtime();
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!running || gen != generation || !busy) return;
+                long sec = (SystemClock.elapsedRealtime() - start) / 1000;
+                String msg;
+                if (sec < 3) msg = "AI 正在分析…";
+                else msg = "AI 分析中… " + sec + " 秒";
+                if (sec >= 15) msg += "（网络慢，可点画面重试）";
+                host.aiShowStatus(msg, false);
+                main.postDelayed(this, 1000);
+            }
+        });
+    }
+
     private void analyze(int gen, LlmConfig cfg, int[] argb, int w, int h) {
         try {
             int[] dims = new int[2];
@@ -196,6 +215,7 @@ public class AiCompositionController {
                 if (gen != generation || !running) return;
                 busy = false;
                 host.aiShowAnalyzing(false);
+                host.aiShowStatus(null, false);
                 host.aiShowGuide(g);
                 if (g.zooming) host.aiApplyZoom(g.autoZoom);
                 if (g.aligned) {

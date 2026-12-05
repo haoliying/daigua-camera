@@ -19,6 +19,7 @@ import android.view.Surface;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -114,12 +115,15 @@ public class CartoonRenderer {
     private volatile boolean mirror = false;
     /** 底片模式：非空时正常画面通道叠加负片外观；null 表示关闭。 */
     private volatile NegativeParams negative;
+    /** 滤镜：预览、录像与成片共用同一组参数；null / 原图表示不调色。 */
+    private volatile CameraFilter filter;
 
     private final Runnable frameRunnable = this::renderFrame;
     private volatile FrameGrab pendingGrab;
 
-    // 构图助手：把相机画面缩到小尺寸 FBO 再读回来，避免整屏回读
-    private volatile AnalysisCallback analysisCallback;
+    // 构图助手：把相机画面缩到小尺寸 FBO 再读回来，避免整屏回读。
+    // 分析帧可能同时被构图助手、AI 构图和滤镜推荐使用，按请求顺序排队发放。
+    private final ArrayDeque<AnalysisCallback> analysisQueue = new ArrayDeque<>();
     private volatile boolean analysisPending;
     private int analysisFbo, analysisTex, analysisW, analysisH;
     private ByteBuffer analysisBuf;
@@ -136,6 +140,11 @@ public class CartoonRenderer {
     /** 底片模式开关：传入参数即开启，传 null 关闭。 */
     public void setNegative(NegativeParams params) {
         this.negative = params;
+    }
+
+    /** 滤镜开关：传 null 或原图表示不调色。 */
+    public void setFilter(CameraFilter preset) {
+        this.filter = preset;
     }
 
     public void setMirror(boolean mirror) {
@@ -180,21 +189,19 @@ public class CartoonRenderer {
     /** 请求一帧缩小的相机画面给构图分析使用（在 GL 线程执行）。 */
     public void requestAnalysisFrame(AnalysisCallback cb) {
         if (cb == null) return;
-        analysisCallback = cb;
+        synchronized (analysisQueue) {
+            analysisQueue.add(cb);
+        }
         analysisPending = true;
         Handler h = handler;
         if (h == null) {
-            analysisPending = false;
-            analysisCallback = null;
-            mainHandler.post(cb::onFailed);
+            failPendingFrames();
             return;
         }
         // 预览持续出帧时下一帧就会处理；相机暂时没有新帧时主动补一帧
         h.post(() -> {
             if (cameraTexture == null) {
-                analysisPending = false;
-                analysisCallback = null;
-                mainHandler.post(cb::onFailed);
+                failPendingFrames();
                 return;
             }
             if (!frameScheduled) {
@@ -202,6 +209,23 @@ public class CartoonRenderer {
                 h.post(frameRunnable);
             }
         });
+    }
+
+    /** 队列里还没发出的分析请求统一回调失败（相机未就绪 / 渲染线程销毁时）。 */
+    private void failPendingFrames() {
+        AnalysisCallback[] pending;
+        synchronized (analysisQueue) {
+            if (analysisQueue.isEmpty()) {
+                analysisPending = false;
+                return;
+            }
+            pending = analysisQueue.toArray(new AnalysisCallback[0]);
+            analysisQueue.clear();
+        }
+        analysisPending = false;
+        for (AnalysisCallback cb : pending) {
+            mainHandler.post(cb::onFailed);
+        }
     }
 
     private void grabFrameNow() {
@@ -666,8 +690,7 @@ public class CartoonRenderer {
         progPlain = null;
         deleteContentTarget();
         deleteAnalysisTarget();
-        analysisPending = false;
-        analysisCallback = null;
+        failPendingFrames();
         destroyEglInternal();
     }
 
@@ -814,6 +837,18 @@ public class CartoonRenderer {
             GLES20.glUniform1f(p.u("uNegHue"), ng.hue);
             GLES20.glUniform1f(p.u("uNegLift"), ng.lift);
         }
+        // 滤镜：原素材通道（forcePlain）不调色，其余通道统一套用
+        CameraFilter cf = filter;
+        boolean filterOn = !forcePlain && cf != null && !cf.isNeutral();
+        GLES20.glUniform1f(p.u("uFOn"), filterOn ? 1f : 0f);
+        if (filterOn) {
+            GLES20.glUniform1f(p.u("uFBright"), cf.bright);
+            GLES20.glUniform1f(p.u("uFContrast"), cf.contrast);
+            GLES20.glUniform1f(p.u("uFSat"), cf.sat);
+            GLES20.glUniform1f(p.u("uFTemp"), cf.temp);
+            GLES20.glUniform1f(p.u("uFVig"), cf.vignette);
+            GLES20.glUniform1f(p.u("uFGrain"), cf.grain);
+        }
         if (!plain) {
             float snap = st.pixel > 1f ? (st.pixel / fboW) : 0f;
             GLES20.glUniform1f(p.u("uSnap"), snap);
@@ -906,12 +941,20 @@ public class CartoonRenderer {
     }
 
     private void renderAnalysisFrame() {
-        AnalysisCallback cb = analysisCallback;
-        analysisCallback = null;
-        if (cb == null) return;
+        AnalysisCallback[] cbs;
+        synchronized (analysisQueue) {
+            if (analysisQueue.isEmpty()) {
+                analysisPending = false;
+                return;
+            }
+            cbs = analysisQueue.toArray(new AnalysisCallback[0]);
+            analysisQueue.clear();
+        }
+        analysisPending = false;
+        if (cbs.length == 0) return;
         if (progPlain == null || cameraTextureId == 0 || previewW <= 0 || previewH <= 0
                 || fboW <= 0 || fboH <= 0) {
-            mainHandler.post(cb::onFailed);
+            for (AnalysisCallback cb : cbs) mainHandler.post(cb::onFailed);
             return;
         }
         // 构图分析就按取景框里实际看到的画面来（含软件变焦裁切），
@@ -926,7 +969,7 @@ public class CartoonRenderer {
         try {
             ensureAnalysisTarget(aw, ah);
             if (analysisFbo == 0 || analysisBuf == null) {
-                mainHandler.post(cb::onFailed);
+                for (AnalysisCallback cb : cbs) mainHandler.post(cb::onFailed);
                 return;
             }
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, analysisFbo);
@@ -955,6 +998,7 @@ public class CartoonRenderer {
             GLES20.glUniform2f(p.u("uTexel"), 1f / fboW, 1f / fboH);
             GLES20.glUniform1f(p.u("uTime"), animTime);
             GLES20.glUniform1f(p.u("uNegOn"), 0f);
+            GLES20.glUniform1f(p.u("uFOn"), 0f);
             drawQuad(p);
 
             ByteBuffer buf = analysisBuf;
@@ -975,11 +1019,13 @@ public class CartoonRenderer {
             }
             final int fw = aw;
             final int fh = ah;
-            mainHandler.post(() -> cb.onFrame(out, fw, fh));
+            for (AnalysisCallback cb : cbs) {
+                mainHandler.post(() -> cb.onFrame(out, fw, fh));
+            }
         } catch (Throwable t) {
             Log.e(TAG, "analysis frame", t);
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
-            mainHandler.post(cb::onFailed);
+            for (AnalysisCallback cb : cbs) mainHandler.post(cb::onFailed);
         }
     }
 
@@ -1384,6 +1430,13 @@ public class CartoonRenderer {
             "uniform float uNegGrain;",
             "uniform float uNegHue;",
             "uniform float uNegLift;",
+            "uniform float uFOn;",
+            "uniform float uFBright;",
+            "uniform float uFContrast;",
+            "uniform float uFSat;",
+            "uniform float uFTemp;",
+            "uniform float uFVig;",
+            "uniform float uFGrain;",
             "float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }",
             "float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }",
             "vec3 hueShift(vec3 c, float deg) {",
@@ -1394,6 +1447,24 @@ public class CartoonRenderer {
             "    0.587 - 0.587 * co + 0.330 * s, 0.587 + 0.413 * co + 0.035 * s, 0.587 - 0.588 * co - 1.050 * s,",
             "    0.114 - 0.114 * co - 0.497 * s, 0.114 - 0.114 * co + 0.292 * s, 0.114 + 0.886 * co - 0.203 * s);",
             "  return clamp(m * c, 0.0, 1.0);",
+            "}",
+            // 滤镜调色：色温 -> 亮度 -> 对比 -> 饱和 -> 颗粒 -> 暗角
+            "vec3 applyFilter(vec3 c) {",
+            "  c.r += uFTemp * 0.12 + uFBright * 0.35;",
+            "  c.b -= uFTemp * 0.12 - uFBright * 0.35;",
+            "  c.g += uFBright * 0.28;",
+            "  c = (c - 0.5) * uFContrast + 0.5;",
+            "  float l = luma(c);",
+            "  c = vec3(l) + (c - vec3(l)) * uFSat;",
+            "  if (uFGrain > 0.001) {",
+            "    float n = hash(vUv / uTexel + floor(uTime * 12.0));",
+            "    c += (n - 0.5) * uFGrain * 0.35;",
+            "  }",
+            "  if (uFVig > 0.001) {",
+            "    vec2 d = (vUv - 0.5) / 0.7071;",
+            "    c *= 1.0 - uFVig * 0.85 * dot(d, d);",
+            "  }",
+            "  return clamp(c, 0.0, 1.0);",
             "}",
             "void main() {",
             "  vec3 c = texture2D(uVideo, (uTexMatrix * vec4(vUv, 0.0, 1.0)).xy).rgb;",
@@ -1410,6 +1481,7 @@ public class CartoonRenderer {
             "    }",
             "    c = clamp(inv, 0.0, 1.0);",
             "  }",
+            "  if (uFOn > 0.5) { c = applyFilter(c); }",
             "  gl_FragColor = vec4(c, 1.0);",
             "}"
     );
@@ -1444,8 +1516,33 @@ public class CartoonRenderer {
             "uniform float uAspect;",
             "uniform vec4 uRip0;",
             "uniform vec4 uRip1;",
+            "uniform float uFOn;",
+            "uniform float uFBright;",
+            "uniform float uFContrast;",
+            "uniform float uFSat;",
+            "uniform float uFTemp;",
+            "uniform float uFVig;",
+            "uniform float uFGrain;",
             "float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }",
             "float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }",
+            // 滤镜调色：色温 -> 亮度 -> 对比 -> 饱和 -> 颗粒 -> 暗角
+            "vec3 applyFilter(vec3 c, vec2 uv) {",
+            "  c.r += uFTemp * 0.12 + uFBright * 0.35;",
+            "  c.b -= uFTemp * 0.12 - uFBright * 0.35;",
+            "  c.g += uFBright * 0.28;",
+            "  c = (c - 0.5) * uFContrast + 0.5;",
+            "  float l = luma(c);",
+            "  c = vec3(l) + (c - vec3(l)) * uFSat;",
+            "  if (uFGrain > 0.001) {",
+            "    float n = hash(uv / uTexel + floor(uTime * 12.0));",
+            "    c += (n - 0.5) * uFGrain * 0.35;",
+            "  }",
+            "  if (uFVig > 0.001) {",
+            "    vec2 d = (uv - 0.5) / 0.7071;",
+            "    c *= 1.0 - uFVig * 0.85 * dot(d, d);",
+            "  }",
+            "  return clamp(c, 0.0, 1.0);",
+            "}",
             // 触摸涟漪：以触摸点为中心扩散的水波，把画面轻轻推开并提亮波前
             "vec2 rippleUv(vec2 s, vec4 r, out float wave) {",
             "  wave = 0.0;",
@@ -1520,6 +1617,8 @@ public class CartoonRenderer {
             "  }",
             "  vec3 outc = mix(orig, clamp(base, 0.0, 1.0), uIntensity);",
             "  outc += vec3(1.0, 0.94, 0.72) * wave * 0.35;",
+            "  outc = clamp(outc, 0.0, 1.0);",
+            "  if (uFOn > 0.5) { outc = applyFilter(outc, uv); }",
             "  gl_FragColor = vec4(clamp(outc, 0.0, 1.0), 1.0);",
             "}"
     );

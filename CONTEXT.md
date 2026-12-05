@@ -1,7 +1,7 @@
 # 呆瓜相机 · 项目上下文
 
 > 这份文档是项目交接/上下文快照，记录当前状态、设计决策、构建发布流程和待办。
-> 最近更新：2026-12-05（对应 v1.35，versionCode 36）。
+> 最近更新：2026-12-05（对应 v1.36，versionCode 37）。
 
 ---
 
@@ -30,6 +30,7 @@
 | `AiGuideOverlay.java` | AI 构图叠加层：主角框（珊瑚）/理想位置框（虚线青、就位转绿实线）、边缘方向箭头、底部指示条与建议、就位绿条、状态 chip、选点十字 |
 | `ScenePreset.java` / `SceneStore.java` | 傻瓜模式 40 个内置场景 + 用户自定义场景的持久化 |
 | `StylePreset.java` | 卡通风格参数表 |
+| `CameraFilter.java` / `FilterAdvisor.java` | 相机滤镜 9 组参数（预览/录像 GLSL 与照片 CPU 共用）及基于画面统计的自动推荐 |
 | `CaptureParams.java` / `MediaAdjust.java` / `NegativeParams.java` / `AdjustPreset.java` / `AdjustStore.java` | 拍摄参数、调色参数、底片参数及其持久化 |
 | `GalleryProcessor.java` | 相册侧图片/视频处理：卡通化、调色、底片转正、EXIF 方向、软件变焦裁切、保存到系统相册 |
 | `ZoomDial.java` | 圆形焦距控制盘（0.1×–100×，点刻度跳转） |
@@ -40,17 +41,20 @@
 - 取景画面按相机实际画幅等比缩放后放进窗口中间，四周留黑边（`CartoonRenderer.setContentRect` + `glViewport` + 全屏 `glClear`），**不裁切画面**。
 - 触摸、对焦圈、构图叠加、小精灵都按同一块 `previewL/T/R/B` 区域换算；点在黑边上不触发对焦。
 - 构图分析帧和分析用的相机画面保持同一视野（含软件变焦裁切），人脸框/对焦点坐标一致。
+- 分析帧由 `CartoonRenderer` 的队列统一发放：构图助手、AI 构图、测试探测、滤镜推荐可同时请求，各自拿到同一帧，不再互相覆盖回调。
+- 滤镜分两条通道：预览/录像在 `FS_PLAIN_OES` 与 `FS_FINAL` 里用 `uF*` uniform 调色；照片在 `GalleryProcessor` 渲染后由 `MediaAdjust.apply` 做同样的 CPU 调色。
 
-## 3. 当前版本状态（v1.35）
+## 3. 当前版本状态（v1.36）
 
-- 版本：`versionName 1.35` / `versionCode 36`
+- 版本：`versionName 1.36` / `versionCode 37`
 - 内置场景：**40 个**（含「日常」「自动场景」两个固定预设）；参数已按手机主摄（约 f/1.8）重校，兼容华为常见机型，LEGACY 机型自动降级为 AE+EV
 - **新增 AI 能力**：`LlmConfig` + `LlmClient` + `AiCompositionGuide` + `AiCompositionController` + `AiGuideOverlay`，MainActivity 集成 AI 按钮、选点、开关、配置对话框；新增 `INTERNET` 权限
-- APK SHA-256：`0583e583d55fafe6fd9ca2d3516e47d97ee472c806e2c59edb94fabdff37b887`
-- 手册 PDF SHA-256：`fce7795e74d5eba044ae1c96913fabdcc42a6b2111d5becf72d5080a423b64eb`
+- APK SHA-256：`ddee06d63b9e38f2c9e4fe3a5718c23e03159c98cb923da6442bc48203157a49`
+- 手册 PDF SHA-256：`9a55421817c92c17c0c402136697cc678befcf1afffd74b481141b5fed011f07`
 
 ## 4. 近期版本演进
 
+- **v1.36** 新增相机滤镜：9 种手动滤镜（预览/录像/照片同参数），拍照时每 3.5 秒本地统计画面并推荐滤镜；分析帧改队列发放；`GalleryProcessor` 支持拍照与录像后处理套用滤镜。
 - **v1.21** 构图助手（P1 网格/主体/人脸/地平线、P2 建议与逆光动作、P3 对称/引导线）
 - **v1.22** 傻瓜模式新增 树叶、树（35 个场景）
 - **v1.23** 拍照“所见即所得”：成片按取景框比例裁切；相册预览支持全屏查看
@@ -64,7 +68,7 @@
   - 手动曝光预览补 `SENSOR_FRAME_DURATION`
 - **v1.27** 重新校准 38 个场景曝光（按手机 f/1.8 EV 对齐），需要慢门/高速快门的场景才手动曝光，其余改为自动曝光 + EV；新增 LEGACY 机型降级与 AWB OFF 能力检测
 - **v1.28** 新增 环形山·夜 / 环形山·晨 两个月面场景（40 个场景）
-- **v1.35** 测试连接不再依赖相机：`TestSession` 发送内置 96×96 JPEG（`testJpeg()`），并行探测取景画面并在结果里注明；`testRunning` 防并发；分析中跳过探测，避免覆盖 `analysisCallback`。
+- **v1.35** 测试连接不再依赖相机：`TestSession` 发送内置 96×96 JPEG（`testJpeg()`），并行探测取景画面并在结果里注明；`testRunning` 防并发；分析帧走队列，多个消费者不再互相覆盖。
 - **v1.34** 让 AI 测试与分析失败可见：
   - 删除 `looksTextOnly` 名字猜测与 `forceVision`（误伤 Kimi-K2.6 / GLM-4.1V 等视觉模型），是否支持图片交给接口返回判断
   - `AiCompositionController.TestSession`：取帧 3 秒超时、总超时 30 秒、独立线程，永远回调；`TestCallback.onProgress` 提示阶段

@@ -114,6 +114,13 @@ public class GalleryProcessor {
         }
     }
 
+    /** 录像后生成“风格 + 滤镜”版本：只处理视频，滤镜参数与拍摄时一致。 */
+    public static void processVideo(Context ctx, Uri uri, StylePreset style, float intensity,
+                                    boolean sprites, CameraFilter filter, AtomicBoolean cancel,
+                                    Listener l) {
+        doVideo(ctx, uri, style, intensity, sprites, cancel, l, null, filter);
+    }
+
     /** 相册调色：照片走 CPU 像素管线，视频走同参数的 GLSL 逐帧管线。 */
     public static void processAdjusted(Context ctx, Uri uri, String mime, AdjustPreset adjust,
                                        AtomicBoolean cancel, Listener l) {
@@ -214,7 +221,7 @@ public class GalleryProcessor {
     public static void processJpegBytes(Context ctx, byte[] jpeg, StylePreset style,
                                         float intensity, boolean sprites, NegativeParams negative,
                                         AtomicBoolean cancel, Listener l) {
-        processJpegBytes(ctx, jpeg, style, intensity, sprites, negative, 0f, cancel, l);
+        processJpegBytes(ctx, jpeg, style, intensity, sprites, negative, 0f, null, cancel, l);
     }
 
     /**
@@ -224,8 +231,19 @@ public class GalleryProcessor {
     public static void processJpegBytes(Context ctx, byte[] jpeg, StylePreset style,
                                         float intensity, boolean sprites, NegativeParams negative,
                                         float levelDeg, AtomicBoolean cancel, Listener l) {
+        processJpegBytes(ctx, jpeg, style, intensity, sprites, negative, levelDeg, null, cancel, l);
+    }
+
+    /**
+     * 拍照完整参数 + 滤镜：filter 为相机滤镜映射出的调色参数，
+     * 在卡通/负片渲染之后套用，与预览画面保持一致。
+     */
+    public static void processJpegBytes(Context ctx, byte[] jpeg, StylePreset style,
+                                        float intensity, boolean sprites, NegativeParams negative,
+                                        float levelDeg, AdjustPreset filter, AtomicBoolean cancel,
+                                        Listener l) {
         try {
-            runJpeg(ctx, jpeg, style, intensity, sprites, negative, levelDeg, cancel, l,
+            runJpeg(ctx, jpeg, style, intensity, sprites, negative, levelDeg, filter, cancel, l,
                     MAX_IMAGE_SIDE, MAX_OUTPUT_SIDE, true, negative != null ? "Daigua_NEG_" : "Daigua_");
             return;
         } catch (Cancelled c) {
@@ -236,7 +254,7 @@ public class GalleryProcessor {
         }
         // 兜底：原图数据特殊、显存/内存吃紧或小精灵层出错时，降一档重来（这次不带小精灵）
         try {
-            runJpeg(ctx, jpeg, style, intensity, false, negative, levelDeg, cancel, l,
+            runJpeg(ctx, jpeg, style, intensity, false, negative, levelDeg, filter, cancel, l,
                     MAX_IMAGE_SIDE / 2, MAX_OUTPUT_SIDE / 2, false,
                     negative != null ? "Daigua_NEG_" : "Daigua_");
         } catch (Cancelled c) {
@@ -250,8 +268,8 @@ public class GalleryProcessor {
 
     private static void runJpeg(Context ctx, byte[] jpeg, StylePreset style, float intensity,
                                 boolean sprites, NegativeParams negative, float levelDeg,
-                                AtomicBoolean cancel, Listener l, int maxSide, int maxOut,
-                                boolean checkBlack, String prefix) {
+                                AdjustPreset filter, AtomicBoolean cancel, Listener l,
+                                int maxSide, int maxOut, boolean checkBlack, String prefix) {
         l.onProgress(0.05f, "读取照片…");
         Bitmap src = decodeJpeg(jpeg, maxSide);
         Bitmap out = null;
@@ -263,6 +281,12 @@ public class GalleryProcessor {
                 Bitmap neg = negative.apply(out);
                 out.recycle();
                 out = neg;
+            }
+            if (filter != null) {
+                l.onProgress(0.55f, "套用滤镜…");
+                Bitmap graded = MediaAdjust.apply(out, filter);
+                out.recycle();
+                out = graded;
             }
             if (Math.abs(levelDeg) >= 0.6f) {
                 Bitmap lev = levelAndCrop(out, levelDeg);
@@ -541,13 +565,20 @@ public class GalleryProcessor {
 
     private static void doVideo(Context ctx, Uri uri, StylePreset style, float intensity,
                                 boolean spritesOn, AtomicBoolean cancel, Listener l) {
-        doVideo(ctx, uri, style, intensity, spritesOn, cancel, l, null);
+        doVideo(ctx, uri, style, intensity, spritesOn, cancel, l, null, null);
     }
 
     private static void doVideo(Context ctx, Uri uri, StylePreset style, float intensity,
                                 boolean spritesOn, AtomicBoolean cancel, Listener l,
                                 AdjustPreset adjust) {
-        if (adjust == null && style.normal && !spritesOn && isMp4(ctx, uri)) {
+        doVideo(ctx, uri, style, intensity, spritesOn, cancel, l, adjust, null);
+    }
+
+    private static void doVideo(Context ctx, Uri uri, StylePreset style, float intensity,
+                                boolean spritesOn, AtomicBoolean cancel, Listener l,
+                                AdjustPreset adjust, CameraFilter filter) {
+        boolean filterOn = filter != null && !filter.isNeutral();
+        if (adjust == null && style.normal && !spritesOn && !filterOn && isMp4(ctx, uri)) {
             doVideoCopy(ctx, uri, cancel, l);
             return;
         }
@@ -708,7 +739,7 @@ public class GalleryProcessor {
                                         adjust, ptsUs * 1000L);
                             } else {
                                 gl.renderVideoFrame(outW, outH, srcW, srcH, texMatrix, style, intensity,
-                                        ptsUs * 1000L, spritesOn, frameDt);
+                                        ptsUs * 1000L, spritesOn, frameDt, filter);
                             }
                             if (audioTrackIndex >= 0 && audioExtractor != null) {
                                 try {
@@ -1424,7 +1455,7 @@ public class GalleryProcessor {
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texA);
                 GLES20.glUniform1i(pf.u("uBlur"), 1);
                 bindFinalUniforms(pf, st, intensity, 1f, 1f, 0f, 1f, sw, sh, tw, th, 0f,
-                        identity, 0f, 0f);
+                        identity, 0f, 0f, null);
 
                 drawQuad(pf);
 
@@ -1497,7 +1528,7 @@ public class GalleryProcessor {
 
         void renderVideoFrame(int outW, int outH, int srcW, int srcH, float[] texMatrix,
                              StylePreset st, float intensity, long ptsNs,
-                             boolean spritesOn, float dt) {
+                             boolean spritesOn, float dt, CameraFilter filter) {
             if (!EGL14.eglMakeCurrent(display, encoderSurface, encoderSurface, context)) {
                 throw new IllegalStateException("编码器表面切换失败");
             }
@@ -1559,7 +1590,7 @@ public class GalleryProcessor {
             else cy = sourceAspect / targetAspect;
             float snap = st.pixel > 1f ? (st.pixel / srcW) : 0f;
             bindFinalUniforms(pf, st, intensity, cx, cy, 0f, 0f, srcW, srcH, tw, th, snap,
-                    texMatrix, 0f, 0f);
+                    texMatrix, 0f, 0f, filter);
             drawQuad(pf);
 
             if (spritesOn) {
@@ -1616,7 +1647,8 @@ public class GalleryProcessor {
         private void bindFinalUniforms(Program p, StylePreset st, float intensity,
                                        float cx, float cy, float mirror, float flipV,
                                        int srcW, int srcH, int tw, int th, float snap,
-                                       float[] texMatrix, float time, float aspect) {
+                                       float[] texMatrix, float time, float aspect,
+                                       CameraFilter filter) {
             GLES20.glUniform2f(p.u("uCrop"), cx, cy);
             GLES20.glUniform1f(p.u("uMirror"), mirror);
             GLES20.glUniform1f(p.u("uFlipV"), flipV);
@@ -1642,6 +1674,16 @@ public class GalleryProcessor {
             GLES20.glUniform1f(p.u("uAspect"), aspect);
             GLES20.glUniform4f(p.u("uRip0"), 0f, 0f, 9f, 0f);
             GLES20.glUniform4f(p.u("uRip1"), 0f, 0f, 9f, 0f);
+            boolean filterOn = filter != null && !filter.isNeutral();
+            GLES20.glUniform1f(p.u("uFOn"), filterOn ? 1f : 0f);
+            if (filterOn) {
+                GLES20.glUniform1f(p.u("uFBright"), filter.bright);
+                GLES20.glUniform1f(p.u("uFContrast"), filter.contrast);
+                GLES20.glUniform1f(p.u("uFSat"), filter.sat);
+                GLES20.glUniform1f(p.u("uFTemp"), filter.temp);
+                GLES20.glUniform1f(p.u("uFVig"), filter.vignette);
+                GLES20.glUniform1f(p.u("uFGrain"), filter.grain);
+            }
         }
 
         // -------------------------------------------------------------- 小精灵

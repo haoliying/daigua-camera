@@ -108,6 +108,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private float intensity = 0.95f;
     private SharedPreferences prefs;
 
+    // 滤镜：手动选择 + 拍照时自动推荐
+    private CameraFilter cameraFilter = CameraFilter.ALL[0];
+    private boolean filterAuto = true;
+    private LinearLayout filterRow;
+    private TextView filterTip;
+    private TextView filterAutoBtn;
+    private final List<TextView> filterChips = new ArrayList<>();
+    private final AtomicBoolean filterBusy = new AtomicBoolean(false);
+    private int filterGeneration;
+    private ExecutorService filterExec;
+    private FilterAdvisor.Result pendingFilterSuggestion;
+    private int filterMissCount;
+
     // 小精灵
     private boolean spritesOn = false;
     private TextView spriteBtn;
@@ -214,6 +227,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private StylePreset recStyle = StylePreset.ALL[0];
     private float recIntensity = 0.95f;
     private boolean recSprites;
+    private CameraFilter recFilter = CameraFilter.ALL[0];
 
     // 闪光灯：自动 / 常开 / 常闭
     private static final int FLASH_AUTO = 0;
@@ -283,6 +297,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         prefs = getSharedPreferences("cartoon", MODE_PRIVATE);
         intensity = prefs.getFloat("intensity", 0.95f);
         style = StylePreset.byId(prefs.getString("style", "normal"));
+        cameraFilter = CameraFilter.byId(prefs.getString("camera_filter", "none"));
+        filterAuto = prefs.getBoolean("filter_auto", true);
         // v1.9 起小精灵默认关闭；升级用户也执行一次，之后尊重用户自己的开关
         if (!prefs.getBoolean("sprites_v19", false)) {
             prefs.edit().putBoolean("sprites", false).putBoolean("sprites_v19", true).apply();
@@ -306,6 +322,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         compSubjectPref = prefs.getInt("comp_subj", CompositionAdvisor.SUBJECT_AUTO);
         compAutoLevel = prefs.getBoolean("comp_level", false);
         compExec = Executors.newSingleThreadExecutor();
+        filterExec = Executors.newSingleThreadExecutor();
         llmConfig = LlmConfig.load(this);
         // 只按用户上次的选择恢复；配置暂时不完整也不要反过来清掉开关，
         // 否则用户补好密钥后会发现 AI 又被关掉了
@@ -318,6 +335,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         renderer = new CartoonRenderer();
         renderer.setErrorListener(msg -> ui.post(() -> toast(msg)));
         renderer.setStyle(style, intensity);
+        renderer.setFilter(cameraFilter);
         renderer.setSpritesEnabled(spritesOn);
         cameraController = new CameraController(this);
         cameraController.setFaceDetectEnabled(compositionOn);
@@ -342,6 +360,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         maybeStartCamera();
         registerMotion();
         if (compositionOn) startCompositionLoop();
+        startFilterLoop();
         if (aiOn && captureMode == MODE_PHOTO && aiController != null) {
             if (aiSubjectU >= 0f && aiSubjectV >= 0f) {
                 if (aiOverlay != null) aiOverlay.setHint(null);
@@ -357,6 +376,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         super.onPause();
         unregisterMotion();
         stopCompositionLoop();
+        stopFilterLoop();
         if (aiController != null) aiController.stop();
         if (recording || recorderStarted) {
             stopRecording();
@@ -370,6 +390,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         capturing = false;
         worker.shutdownNow();
         if (compExec != null) compExec.shutdownNow();
+        if (filterExec != null) filterExec.shutdownNow();
         if (aiController != null) aiController.destroy();
         dismissProgress();
         ui.removeCallbacksAndMessages(null);
@@ -693,6 +714,63 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         extraRow.addView(extraActionBtn, new LinearLayout.LayoutParams(WRAP, WRAP));
 
         panelContent.addView(extraRow, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        // 第四层：滤镜条（横向滚动）+ 自动推荐开关
+        filterRow = new LinearLayout(this);
+        filterRow.setOrientation(LinearLayout.VERTICAL);
+        filterRow.setPadding(0, dp(8), 0, 0);
+
+        filterTip = new TextView(this);
+        filterTip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        filterTip.setTextColor(0xFFFFFFFF);
+        filterTip.setPadding(dp(12), dp(5), dp(12), dp(6));
+        filterTip.setBackground(chipBg(true));
+        filterTip.setVisibility(View.GONE);
+        filterTip.setOnClickListener(v -> {
+            FilterAdvisor.Result r = pendingFilterSuggestion;
+            if (r != null) setCameraFilter(r.filter, false);
+        });
+        LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        tipLp.bottomMargin = dp(6);
+        filterRow.addView(filterTip, tipLp);
+
+        LinearLayout filterLine = new LinearLayout(this);
+        filterLine.setOrientation(LinearLayout.HORIZONTAL);
+        filterLine.setGravity(Gravity.CENTER_VERTICAL);
+
+        HorizontalScrollView filterScroll = new HorizontalScrollView(this);
+        filterScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout filterStrip = new LinearLayout(this);
+        filterStrip.setOrientation(LinearLayout.HORIZONTAL);
+        filterStrip.setGravity(Gravity.CENTER_VERTICAL);
+        filterChips.clear();
+        for (CameraFilter f : CameraFilter.ALL) {
+            TextView chip = pill(f.name, false);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            chip.setPadding(dp(11), dp(4), dp(11), dp(5));
+            chip.setContentDescription("滤镜：" + f.name);
+            chip.setOnClickListener(v -> setCameraFilter(f, true));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WRAP, WRAP);
+            lp.rightMargin = dp(6);
+            filterStrip.addView(chip, lp);
+            filterChips.add(chip);
+        }
+        filterScroll.addView(filterStrip,
+                new HorizontalScrollView.LayoutParams(WRAP, WRAP));
+        filterLine.addView(filterScroll, new LinearLayout.LayoutParams(0, WRAP, 1f));
+
+        filterAutoBtn = pill("自动推荐", filterAuto);
+        filterAutoBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        filterAutoBtn.setPadding(dp(9), dp(4), dp(9), dp(5));
+        filterAutoBtn.setContentDescription("拍照时自动推荐滤镜");
+        filterAutoBtn.setOnClickListener(v -> setFilterAuto(!filterAuto));
+        LinearLayout.LayoutParams autoLp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        autoLp.leftMargin = dp(8);
+        filterLine.addView(filterAutoBtn, autoLp);
+
+        filterRow.addView(filterLine, new LinearLayout.LayoutParams(MATCH, WRAP));
+        panelContent.addView(filterRow, new LinearLayout.LayoutParams(MATCH, WRAP));
+        refreshFilterUi();
 
         // 快门行：相册在左，快门居中，切换镜头在右
         LinearLayout recordRow = new LinearLayout(this);
@@ -2156,10 +2234,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         final float in = negMode ? 1f : intensity;
         final boolean spr = negMode ? false : spritesOn;
         final NegativeParams neg = negMode ? negativeParams.copy() : null;
+        // 滤镜：底片模式不叠加；原图等价于不调色，省掉一次全图处理
+        final AdjustPreset filter = (!negMode && cameraFilter != null && !cameraFilter.isNeutral())
+                ? cameraFilter.toAdjust() : null;
         // 软件变焦部分（超过设备上限）在照片上也要按同样比例裁切
         final float extra = cameraController != null ? cameraController.extraZoom() : 1f;
-        // 非正常风格且开启了“保存原素材”：先把相机原始 JPEG 原样存一份
-        final boolean saveRaw = !negMode && saveOriginal && !st.normal;
+        // 非正常风格（或加了滤镜）且开启了“保存原素材”：先把相机原始 JPEG 原样存一份
+        final boolean saveRaw = !negMode && saveOriginal && (!st.normal || filter != null);
         final float level = captureLevelDeg;
         final AtomicBoolean cancel = new AtomicBoolean(false);
         processing = true;
@@ -2194,7 +2275,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     Log.e(TAG, "save original jpeg", t);
                 }
             }
-            GalleryProcessor.processJpegBytes(this, shot, st, in, spr, neg, level, cancel,
+            GalleryProcessor.processJpegBytes(this, shot, st, in, spr, neg, level, filter, cancel,
                 new GalleryProcessor.Listener() {
                     @Override
                     public void onProgress(float p, String label) {
@@ -2419,6 +2500,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         applyRenderStyle();
         applyFlashState();
         applyCameraParams();
+        hideFilterSuggestion();
+        startFilterLoop();
     }
 
     private void setSub(int sub) {
@@ -2443,6 +2526,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         updateModeUi();
         applyRenderStyle();
         applyCameraParams();
+        hideFilterSuggestion();
+        startFilterLoop();
     }
 
     /** 是否处于拍照 · 底片模式。 */
@@ -2456,9 +2541,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (negativeMode()) {
             renderer.setStyle(StylePreset.ALL[0], 1f);
             renderer.setNegative(negativeParams == null ? new NegativeParams() : negativeParams.copy());
+            renderer.setFilter(CameraFilter.ALL[0]);
         } else {
             renderer.setStyle(style, intensity);
             renderer.setNegative(null);
+            renderer.setFilter(cameraFilter);
         }
     }
 
@@ -2518,6 +2605,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         } else {
             extraActionBtn.setVisibility(View.GONE);
         }
+
+        // 底片模式下的画面不能再叠加滤镜，整条滤镜栏先收起来
+        if (filterRow != null) {
+            filterRow.setVisibility(negativeMode() ? View.GONE : View.VISIBLE);
+        }
+        refreshFilterUi();
     }
 
     private void onExtraAction() {
@@ -2528,6 +2621,132 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         } else if (currentSub() == SUB_NEGATIVE) {
             showNegativeDialog();
         }
+    }
+
+    // ------------------------------------------------------------------ 滤镜
+
+    /** 手动选择（manual=true）或采纳推荐（manual=false）一个滤镜。 */
+    private void setCameraFilter(CameraFilter f, boolean manual) {
+        if (f == null) return;
+        cameraFilter = f;
+        prefs.edit().putString("camera_filter", f.id).apply();
+        hideFilterSuggestion();
+        if (!negativeMode()) applyRenderStyle();
+        refreshFilterUi();
+        if (!manual) toast("已应用「" + f.name + "」滤镜");
+    }
+
+    private void setFilterAuto(boolean on) {
+        filterAuto = on;
+        prefs.edit().putBoolean("filter_auto", on).apply();
+        if (!on) {
+            hideFilterSuggestion();
+        } else {
+            startFilterLoop();
+        }
+        refreshFilterUi();
+    }
+
+    private void refreshFilterUi() {
+        if (filterChips != null) {
+            for (int i = 0; i < filterChips.size() && i < CameraFilter.ALL.length; i++) {
+                stylePill(filterChips.get(i), CameraFilter.ALL[i].id.equals(cameraFilter.id));
+            }
+        }
+        if (filterAutoBtn != null) {
+            filterAutoBtn.setText(filterAuto ? "自动推荐" : "自动关闭");
+            stylePill(filterAutoBtn, filterAuto);
+        }
+    }
+
+    private void showFilterSuggestion(FilterAdvisor.Result r) {
+        if (r == null) return;
+        pendingFilterSuggestion = r;
+        if (filterTip != null) {
+            filterTip.setText("推荐「" + r.filter.name + "」 · " + r.reason + " · 点这里应用");
+            filterTip.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void hideFilterSuggestion() {
+        pendingFilterSuggestion = null;
+        filterMissCount = 0;
+        if (filterTip != null) filterTip.setVisibility(View.GONE);
+    }
+
+    private void startFilterLoop() {
+        ui.removeCallbacks(filterLoop);
+        if (filterAuto && !negativeMode()) ui.postDelayed(filterLoop, 800);
+    }
+
+    private void stopFilterLoop() {
+        ui.removeCallbacks(filterLoop);
+    }
+
+    private final Runnable filterLoop = new Runnable() {
+        @Override
+        public void run() {
+            if (!filterAuto) return;
+            boolean ready = captureMode == MODE_PHOTO && !negativeMode()
+                    && surfaceReady && cameraOpened && renderer != null
+                    && !capturing && !processing && !recording && !recorderStarted
+                    && !panelCollapsed;
+            // 只有当前是「原图」时才给建议，避免覆盖用户已经手动选好的滤镜
+            if (ready && cameraFilter.isNeutral()) requestFilterSuggestion();
+            ui.postDelayed(this, 3500);
+        }
+    };
+
+    private void requestFilterSuggestion() {
+        final CartoonRenderer r = renderer;
+        if (r == null) return;
+        if (!filterBusy.compareAndSet(false, true)) return;
+        final int gen = ++filterGeneration;
+        ui.postDelayed(() -> {
+            if (filterGeneration == gen) filterBusy.set(false);
+        }, 2000);
+
+        final float[][] faces = facesInView();
+        r.requestAnalysisFrame(new CartoonRenderer.AnalysisCallback() {
+            @Override
+            public void onFrame(int[] argb, int w, int h) {
+                if (filterGeneration != gen || !filterAuto || !cameraFilter.isNeutral()) {
+                    if (filterGeneration == gen) filterBusy.set(false);
+                    return;
+                }
+                ExecutorService ex = filterExec;
+                if (ex == null || ex.isShutdown()) {
+                    filterBusy.set(false);
+                    return;
+                }
+                final int faceCount = faces == null ? 0 : faces.length;
+                ex.execute(() -> {
+                    final FilterAdvisor.Result res;
+                    try {
+                        res = FilterAdvisor.recommend(argb, w, h, faceCount, cameraFilter);
+                    } catch (Throwable t) {
+                        filterBusy.set(false);
+                        return;
+                    }
+                    ui.post(() -> {
+                        if (filterGeneration == gen) filterBusy.set(false);
+                        if (!filterAuto || filterGeneration != gen || !cameraFilter.isNeutral()) return;
+                        if (res != null) {
+                            filterMissCount = 0;
+                            showFilterSuggestion(res);
+                        } else if (pendingFilterSuggestion != null && ++filterMissCount >= 2) {
+                            // 连续两次都不再推荐同一类滤镜，说明画面变了，收起旧建议
+                            hideFilterSuggestion();
+                        }
+                    });
+                });
+            }
+
+            @Override
+            public void onFailed() {
+                if (filterGeneration == gen) filterBusy.set(false);
+            }
+        });
     }
 
     // ------------------------------------------------------------------ 底片参数
@@ -4425,7 +4644,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             recStyle = style;
             recIntensity = intensity;
             recSprites = spritesOn;
-            recorderPlain = saveOriginal && !style.normal;
+            recFilter = cameraFilter == null ? CameraFilter.ALL[0] : cameraFilter;
+            // 滤镜也算“非原样画面”：开了保存原素材就录原片，停止后再生成风格+滤镜版本
+            boolean recFilterOn = !recFilter.isNeutral();
+            recorderPlain = saveOriginal && (!style.normal || recFilterOn);
             renderer.setEncoderPlain(recorderPlain);
             renderer.startEncoder(s, fw, fh, new CartoonRenderer.EncoderCallback() {
                 @Override
@@ -4543,6 +4765,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         final StylePreset st = recStyle;
         final float in = recIntensity;
         final boolean spr = recSprites;
+        final CameraFilter flt = recFilter;
         processing = true;
         final AtomicBoolean cancel = new AtomicBoolean(false);
         processingCancel = cancel;
@@ -4556,7 +4779,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         progressDialog = dialog;
         dialog.show();
 
-        worker.execute(() -> GalleryProcessor.process(this, src, "video/mp4", st, in, spr, cancel,
+        worker.execute(() -> GalleryProcessor.processVideo(this, src, st, in, spr, flt, cancel,
                 new GalleryProcessor.Listener() {
                     @Override
                     public void onProgress(float p, String label) {

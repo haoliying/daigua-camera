@@ -40,6 +40,7 @@ import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.util.Log;
 import android.util.Size;
+import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -59,6 +60,7 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -194,6 +196,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private long focusViewAt;
     private float captureLevelDeg;
 
+    // AI 构图（大模型）
+    private LlmConfig llmConfig;
+    private AiGuideOverlay aiOverlay;
+    private TextView aiBtn;
+    private AiCompositionController aiController;
+    private boolean aiOn;
+    private float aiSubjectU = -1f, aiSubjectV = -1f;
+    private long aiAlignedAt;
+
     /** 是否在非正常风格下额外保存一份未加风格的原素材。 */
     private boolean saveOriginal;
     /** 本次录像是否把原始画面写进编码器（开启保存原素材且非正常风格）。 */
@@ -293,6 +304,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         compSubjectPref = prefs.getInt("comp_subj", CompositionAdvisor.SUBJECT_AUTO);
         compAutoLevel = prefs.getBoolean("comp_level", false);
         compExec = Executors.newSingleThreadExecutor();
+        llmConfig = LlmConfig.load(this);
+        aiOn = prefs.getBoolean("ai_on", false) && llmConfig.ready();
+        if (!aiOn && prefs.getBoolean("ai_on", false)) {
+            prefs.edit().putBoolean("ai_on", false).apply();
+        }
+        if (aiOn && compositionOn) {
+            compositionOn = false;
+            prefs.edit().putBoolean("comp_on", false).apply();
+        }
 
         renderer = new CartoonRenderer();
         renderer.setErrorListener(msg -> ui.post(() -> toast(msg)));
@@ -300,8 +320,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         renderer.setSpritesEnabled(spritesOn);
         cameraController = new CameraController(this);
         cameraController.setFaceDetectEnabled(compositionOn);
+        aiController = new AiCompositionController(new AiHost());
 
         buildUi();
+        if (aiOverlay != null) aiOverlay.setActive(aiOn);
+        updateAiButton();
         updateModeUi();
         applyRenderStyle();
         applyCameraParams();
@@ -318,6 +341,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         maybeStartCamera();
         registerMotion();
         if (compositionOn) startCompositionLoop();
+        if (aiOn && captureMode == MODE_PHOTO && aiController != null) aiController.start();
     }
 
     @Override
@@ -325,6 +349,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         super.onPause();
         unregisterMotion();
         stopCompositionLoop();
+        if (aiController != null) aiController.stop();
         if (recording || recorderStarted) {
             stopRecording();
         }
@@ -337,6 +362,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         capturing = false;
         worker.shutdownNow();
         if (compExec != null) compExec.shutdownNow();
+        if (aiController != null) aiController.destroy();
         dismissProgress();
         ui.removeCallbacksAndMessages(null);
         if (cameraController != null) cameraController.shutdown();
@@ -365,6 +391,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         compOverlay.setActive(compositionOn);
         compOverlay.setGridMode(compGrid);
         root.addView(compOverlay, new FrameLayout.LayoutParams(MATCH, MATCH));
+
+        aiOverlay = new AiGuideOverlay(this);
+        aiOverlay.setActive(false);
+        root.addView(aiOverlay, new FrameLayout.LayoutParams(MATCH, MATCH));
 
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -397,6 +427,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         LinearLayout.LayoutParams compLp = new LinearLayout.LayoutParams(dp(40), dp(40));
         compLp.leftMargin = dp(6);
         topBar.addView(compBtn, compLp);
+
+        aiBtn = circleButton("AI", 11, 40);
+        aiBtn.setAlpha(0.42f);
+        aiBtn.setContentDescription("大模型构图引导：点击设置");
+        aiBtn.setOnClickListener(v -> showAiDialog());
+        LinearLayout.LayoutParams aiLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        aiLp.leftMargin = dp(6);
+        topBar.addView(aiBtn, aiLp);
 
         View topSpacer = new View(this);
         topBar.addView(topSpacer, new LinearLayout.LayoutParams(0, dp(1), 1f));
@@ -798,6 +836,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                             focusViewV = fy;
                             focusViewAt = SystemClock.elapsedRealtime();
                         }
+                        // AI 构图：同一下点击就是“选定主角”，马上重新分析；
+                        // 定焦 / 对焦失败的机型也要能选，所以不放在 focusAt 成功分支里
+                        if (aiOn && captureMode == MODE_PHOTO) {
+                            aiSubjectU = fx;
+                            aiSubjectV = fy;
+                            if (aiOverlay != null) {
+                                aiOverlay.setSubjectPoint(fx, fy);
+                                aiOverlay.setStatus(null, false);
+                            }
+                            if (aiController != null) aiController.requestNow();
+                        }
                     }
                     break;
                 case MotionEvent.ACTION_CANCEL:
@@ -896,6 +945,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (compOverlay != null) {
             compOverlay.setContentRect(previewL, previewT, previewR, previewB);
         }
+        if (aiOverlay != null) {
+            aiOverlay.setContentRect(previewL, previewT, previewR, previewB);
+        }
         if (topScrim != null) {
             // 顶部渐变只压住工具栏，别盖到取景画面上
             ViewGroup.LayoutParams lp = topScrim.getLayoutParams();
@@ -916,6 +968,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void setCompositionOn(boolean on) {
+        if (on && aiOn) {
+            stopAi(false);
+            toast("已关闭 AI 构图，改用本机构图助手");
+        }
         compositionOn = on;
         prefs.edit().putBoolean("comp_on", on).apply();
         if (compBtn != null) {
@@ -1155,6 +1211,306 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 .setView(root)
                 .setPositiveButton("完成", null)
                 .show();
+    }
+
+    // ------------------------------------------------------------------ AI 构图（大模型）
+
+    private void updateAiButton() {
+        if (aiBtn == null) return;
+        boolean photo = captureMode == MODE_PHOTO;
+        aiBtn.setAlpha(aiOn ? 1f : (photo ? 0.42f : 0.22f));
+        aiBtn.setContentDescription(aiOn
+                ? "AI 构图引导：已开启，点击设置"
+                : "AI 构图引导：点击设置");
+    }
+
+    private void stopAi(boolean announce) {
+        if (aiController != null) aiController.stop();
+        aiOn = false;
+        prefs.edit().putBoolean("ai_on", false).apply();
+        aiSubjectU = -1f;
+        aiSubjectV = -1f;
+        if (aiOverlay != null) {
+            aiOverlay.clear();
+            aiOverlay.setActive(false);
+        }
+        updateAiButton();
+        if (announce) toast("AI 构图已关闭");
+    }
+
+    private void setAiOn(boolean on) {
+        setAiOn(on, true);
+    }
+
+    private void setAiOn(boolean on, boolean announce) {
+        if (!on) {
+            stopAi(announce);
+            return;
+        }
+        if (captureMode != MODE_PHOTO) {
+            toast("AI 构图只支持拍照，先切到拍照");
+            return;
+        }
+        if (llmConfig == null || !llmConfig.ready()) {
+            toast("先配置大模型接口、密钥和模型");
+            showAiDialog();
+            return;
+        }
+        aiOn = true;
+        prefs.edit().putBoolean("ai_on", true).apply();
+        if (compositionOn) setCompositionOn(false);
+        aiSubjectU = -1f;
+        aiSubjectV = -1f;
+        if (aiOverlay != null) {
+            aiOverlay.setActive(true);
+            aiOverlay.clear();
+        }
+        if (aiController != null) {
+            aiController.start();
+            aiController.requestNow();
+        }
+        updateAiButton();
+        if (announce) toast("AI 构图已开启：点一下画面选主角，按提示移动手机");
+    }
+
+    private void showAiDialog() {
+        final LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(6), dp(20), dp(4));
+
+        TextView state = new TextView(this);
+        state.setText(aiOn ? "当前：已开启（拍照）" : "当前：未开启");
+        state.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        state.setTextColor(aiOn ? 0xFFFF8FA3 : 0xFF9AA0B2);
+        box.addView(state, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        box.addView(sectionLabel("接口地址（OpenAI 兼容 /chat/completions）"));
+        final EditText urlEt = new EditText(this);
+        urlEt.setHint("https://api.openai.com/v1");
+        urlEt.setSingleLine(true);
+        urlEt.setText(llmConfig == null ? LlmConfig.DEFAULT_URL : llmConfig.baseUrl);
+        urlEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        box.addView(urlEt, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        box.addView(sectionLabel("API Key"));
+        final EditText keyEt = new EditText(this);
+        keyEt.setHint("sk-…");
+        keyEt.setSingleLine(true);
+        keyEt.setText(llmConfig == null ? "" : llmConfig.apiKey);
+        keyEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        box.addView(keyEt, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        box.addView(sectionLabel("模型（需支持图片输入）"));
+        final EditText modelEt = new EditText(this);
+        modelEt.setHint("gpt-4o-mini");
+        modelEt.setSingleLine(true);
+        modelEt.setText(llmConfig == null ? LlmConfig.DEFAULT_MODEL : llmConfig.model);
+        box.addView(modelEt, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        final Switch sw = new Switch(this);
+        sw.setText("启用 AI 构图引导（拍照）");
+        sw.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        sw.setTextColor(0xFFE9EAF2);
+        sw.setChecked(aiOn);
+        LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        swLp.topMargin = dp(12);
+        box.addView(sw, swLp);
+
+        TextView tip = new TextView(this);
+        tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tip.setTextColor(0xFF9AA0B2);
+        tip.setLineSpacing(dp(3), 1f);
+        tip.setText("支持 OpenAI 兼容的视觉接口，接口地址必须用 https。\n"
+                + "开启后每 5~7 秒会把一张约 512px 的取景缩略图发到你填写的服务器，会产生调用费用，请确认服务方可信。\n"
+                + "密钥只保存在本机应用私有目录，不会写进日志。\n"
+                + "拍照时点一下画面选主角；AI 会用箭头和文字告诉你手机往哪边移、自动拉近或拉远，到位后提醒按快门。");
+        LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        tipLp.topMargin = dp(10);
+        box.addView(tip, tipLp);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("AI 构图（大模型）")
+                .setView(scroll)
+                .setPositiveButton("保存", null)
+                .setNeutralButton("测试连接", null)
+                .setNegativeButton("取消", null)
+                .create();
+        dlg.setOnShowListener(d -> {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                LlmConfig c = readLlmFields(urlEt, keyEt, modelEt);
+                String err = validateLlm(c);
+                if (err != null) {
+                    toast(err);
+                    return;
+                }
+                c.save(this);
+                llmConfig = c;
+                boolean want = sw.isChecked();
+                dlg.dismiss();
+                if (want) setAiOn(true);
+                else stopAi(false);
+                toast("大模型配置已保存");
+            });
+            dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+                LlmConfig c = readLlmFields(urlEt, keyEt, modelEt);
+                String err = validateLlm(c);
+                if (err != null) {
+                    toast(err);
+                    return;
+                }
+                c.save(this);
+                llmConfig = c;
+                updateAiButton();
+                toast("正在测试连接…");
+                aiController.testConfig(c, (reply, error) -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    String msg = error == null
+                            ? "连接成功。\n模型回复：" + (reply == null || reply.isEmpty() ? "（空）" : reply)
+                            : error;
+                    new AlertDialog.Builder(this)
+                            .setTitle(error == null ? "连接成功" : "连接失败")
+                            .setMessage(msg)
+                            .setPositiveButton("好", null)
+                            .show();
+                });
+            });
+        });
+        dlg.show();
+    }
+
+    private LlmConfig readLlmFields(EditText url, EditText key, EditText model) {
+        LlmConfig c = new LlmConfig();
+        c.baseUrl = url.getText().toString().trim();
+        c.apiKey = key.getText().toString().trim();
+        c.model = model.getText().toString().trim();
+        return c;
+    }
+
+    private String validateLlm(LlmConfig c) {
+        if (c.baseUrl.isEmpty()) return "请填写接口地址";
+        if (!c.baseUrl.toLowerCase(Locale.ROOT).startsWith("https://")) {
+            return "接口地址必须以 https:// 开头";
+        }
+        if (c.apiKey.isEmpty()) return "请填写 API Key";
+        if (c.model.isEmpty()) return "请填写模型名称";
+        return null;
+    }
+
+    private void onAiAligned() {
+        long now = SystemClock.elapsedRealtime();
+        if (now - aiAlignedAt < 4000) return;
+        aiAlignedAt = now;
+        if (recordBtn != null) {
+            recordBtn.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+            ValueAnimator pulse = ValueAnimator.ofFloat(1f, 1.09f, 1f);
+            pulse.setDuration(460);
+            pulse.addUpdateListener(a -> {
+                float v = (float) a.getAnimatedValue();
+                recordBtn.setScaleX(v);
+                recordBtn.setScaleY(v);
+            });
+            pulse.start();
+        }
+        toast("构图已就位，可以拍摄");
+    }
+
+    private final class AiHost implements AiCompositionController.Host {
+        @Override
+        public boolean aiActive() {
+            return aiOn && captureMode == MODE_PHOTO;
+        }
+
+        @Override
+        public boolean aiReady() {
+            return aiActive() && surfaceReady && cameraOpened && renderer != null
+                    && !capturing && !processing && !recording && !recorderStarted;
+        }
+
+        @Override
+        public LlmConfig aiConfig() {
+            return llmConfig;
+        }
+
+        @Override
+        public float aiSubjectU() {
+            return aiSubjectU;
+        }
+
+        @Override
+        public float aiSubjectV() {
+            return aiSubjectV;
+        }
+
+        @Override
+        public String aiSubjectHint() {
+            return "";
+        }
+
+        @Override
+        public float aiZoom() {
+            return displayZoom();
+        }
+
+        @Override
+        public float aiMinZoom() {
+            if (onWideLens()) return 0.1f;
+            float min = cameraController == null ? 1f : cameraController.minZoom();
+            return Math.max(0.1f, Math.min(1f, min));
+        }
+
+        @Override
+        public float aiMaxZoom() {
+            if (onWideLens()) return 1f;
+            float max = cameraController == null ? 1f : cameraController.maxZoom();
+            return Math.max(1f, Math.min(100f, max));
+        }
+
+        @Override
+        public void aiApplyZoom(float z) {
+            applyZoom(z);
+        }
+
+        @Override
+        public void aiShowAnalyzing(boolean on) {
+            if (aiOverlay != null) aiOverlay.setAnalyzing(on);
+        }
+
+        @Override
+        public void aiShowGuide(AiGuide g) {
+            if (aiOverlay != null) aiOverlay.setGuide(g);
+        }
+
+        @Override
+        public void aiShowStatus(String message, boolean error) {
+            if (aiOverlay != null) aiOverlay.setStatus(message, error);
+        }
+
+        @Override
+        public void aiAligned(AiGuide g) {
+            onAiAligned();
+        }
+
+        @Override
+        public void aiRequestFrame(final AiCompositionController.FrameCallback cb) {
+            CartoonRenderer r = renderer;
+            if (r == null) {
+                cb.onFailed();
+                return;
+            }
+            r.requestAnalysisFrame(new CartoonRenderer.AnalysisCallback() {
+                @Override
+                public void onFrame(int[] argb, int width, int height) {
+                    cb.onFrame(argb, width, height);
+                }
+
+                @Override
+                public void onFailed() {
+                    cb.onFailed();
+                }
+            });
+        }
     }
 
     private TextView sectionLabel(String text) {
@@ -1976,6 +2332,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
         captureMode = mode;
         prefs.edit().putInt("captureMode", captureMode).apply();
+        if (mode == MODE_VIDEO && aiOn) {
+            stopAi(false);
+            toast("AI 构图只支持拍照，已关闭");
+        }
         updateModeUi();
         applyRenderStyle();
         applyFlashState();
@@ -2047,6 +2407,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
         recordBtn.setContentDescription(photo ? "拍照" : "开始录制");
         updateExtraUi();
+        updateAiButton();
     }
 
     private void updateExtraUi() {

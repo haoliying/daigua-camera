@@ -32,7 +32,25 @@ strong { color: #ffffff; }
 </head>
 <body><main>
 <h1 id="版本更新说明">版本更新说明</h1>
-<p>呆瓜相机（Android）历史版本变更记录。最新版本：<strong>v1.28</strong>。</p>
+<p>呆瓜相机（Android）历史版本变更记录。最新版本：<strong>v1.29</strong>。</p>
+<h2 id="v129">v1.29</h2>
+<ul>
+<li><strong>新增「大模型配置」</strong>：顶部新增 <strong>AI</strong> 按钮，可填写兼容 OpenAI Chat Completions 的服务地址（如 <code>https://api.openai.com/v1</code>）、API Key 与模型名（默认 <code>gpt-4o-mini</code>），带「测试连接」一键自检
+<ul>
+<li>只接受 https 地址；密钥保存在应用私有空间、不上传别处；界面会提示「分析时会把当前画面压缩后发到你所配置的服务，可能产生费用」</li>
+<li>不内置任何第三方 SDK，走标准 HTTP 接口，可对接 OpenAI 及各类兼容服务</li>
+</ul></li>
+<li><strong>新增「AI 构图引导」（拍照）</strong>：开启后轻点画面选定主角，AI 分析当前构图并按摄影规则给出最佳位置
+<ul>
+<li>每隔约 5–7 秒把取景画面压缩送分析，框出<strong>主角</strong>与<strong>最佳位置</strong>，用边缘箭头提示「向左 / 向右 / 向上 / 向下移动手机」</li>
+<li>位置大致对齐后自动前后<strong>变焦</strong>（逐级靠近最佳主体大小），不一步跳到位</li>
+<li>构图就位时弹出绿色提示「构图已就位 · 可以拍摄」，并轻微震动提醒按快门</li>
+<li>仅拍照时可用；开启 AI 构图会自动关闭本机构图助手，避免两者同时占用分析画面；分析失败或断网时保留正常拍摄不打断</li>
+</ul></li>
+<li><strong>安装说明</strong>：本次构建环境再次丢失原调试密钥，APK 使用新的调试证书，<strong>从 v1.28 及更早版本升级需先卸载旧版再安装</strong>；应用内模式 / 场景 / AI 配置会重置，相册照片视频不受影响</li>
+<li>新增 <code>INTERNET</code> 权限（仅用于你主动开启的 AI 构图与测试连接）</li>
+<li>操作手册与版本更新说明同步更新</li>
+</ul>
 <h2 id="v128">v1.28</h2>
 <ul>
 <li><strong>傻瓜模式新增 2 个拍月面环形山的场景</strong>（内置场景 38 → 40 个）：

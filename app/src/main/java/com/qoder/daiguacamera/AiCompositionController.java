@@ -83,6 +83,7 @@ public class AiCompositionController {
         running = true;
         busy = false;
         lastAligned = false;
+        generation++;   // 让上一轮还在路上的响应作废
         schedule(250);
     }
 
@@ -98,9 +99,11 @@ public class AiCompositionController {
         }
     }
 
-    /** 用户重新点选主角后，尽快分析一次。 */
+    /** 用户重新点选主角后，尽快分析一次（不等上一轮超时）。 */
     public void requestNow() {
-        if (!running) return;
+        if (!running) start();
+        generation++;
+        busy = false;
         main.removeCallbacks(tick);
         main.postDelayed(tick, 180);
     }

@@ -305,10 +305,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         compAutoLevel = prefs.getBoolean("comp_level", false);
         compExec = Executors.newSingleThreadExecutor();
         llmConfig = LlmConfig.load(this);
+        // 只按用户上次的选择恢复；配置暂时不完整也不要反过来清掉开关，
+        // 否则用户补好密钥后会发现 AI 又被关掉了
         aiOn = prefs.getBoolean("ai_on", false) && llmConfig.ready();
-        if (!aiOn && prefs.getBoolean("ai_on", false)) {
-            prefs.edit().putBoolean("ai_on", false).apply();
-        }
         if (aiOn && compositionOn) {
             compositionOn = false;
             prefs.edit().putBoolean("comp_on", false).apply();
@@ -341,7 +340,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         maybeStartCamera();
         registerMotion();
         if (compositionOn) startCompositionLoop();
-        if (aiOn && captureMode == MODE_PHOTO && aiController != null) aiController.start();
+        if (aiOn && captureMode == MODE_PHOTO && aiController != null) {
+            if (aiSubjectU >= 0f && aiSubjectV >= 0f) {
+                if (aiOverlay != null) aiOverlay.setHint(null);
+                aiController.start();
+            } else if (aiOverlay != null) {
+                aiOverlay.setHint("轻点画面选定主角");
+            }
+        }
     }
 
     @Override
@@ -843,9 +849,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                             aiSubjectV = fy;
                             if (aiOverlay != null) {
                                 aiOverlay.setSubjectPoint(fx, fy);
+                                aiOverlay.clearGuide();
+                                aiOverlay.setHint(null);
                                 aiOverlay.setStatus(null, false);
                             }
-                            if (aiController != null) aiController.requestNow();
+                            if (aiController != null) {
+                                // 还没开始分析时也要能点第一下就触发
+                                aiController.start();
+                                aiController.requestNow();
+                            }
                         }
                     }
                     break;
@@ -1227,7 +1239,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private void stopAi(boolean announce) {
         if (aiController != null) aiController.stop();
         aiOn = false;
-        prefs.edit().putBoolean("ai_on", false).apply();
+        prefs.edit().putBoolean("ai_on", false).commit();
         aiSubjectU = -1f;
         aiSubjectV = -1f;
         if (aiOverlay != null) {
@@ -1238,39 +1250,58 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (announce) toast("AI 构图已关闭");
     }
 
-    private void setAiOn(boolean on) {
-        setAiOn(on, true);
-    }
-
-    private void setAiOn(boolean on, boolean announce) {
+    private boolean setAiOn(boolean on, boolean announce) {
         if (!on) {
             stopAi(announce);
-            return;
+            return true;
         }
+        if (recording || recorderStarted) {
+            toast("先结束录像，再开启 AI 构图");
+            return false;
+        }
+        // AI 构图只在拍照下工作：从录像切过来时自动切到拍照，避免“开了又没开”
         if (captureMode != MODE_PHOTO) {
-            toast("AI 构图只支持拍照，先切到拍照");
-            return;
+            setCaptureMode(MODE_PHOTO);
+            if (captureMode != MODE_PHOTO) {
+                toast("AI 构图只支持拍照，先切到拍照");
+                return false;
+            }
         }
         if (llmConfig == null || !llmConfig.ready()) {
             toast("先配置大模型接口、密钥和模型");
             showAiDialog();
-            return;
+            return false;
         }
         aiOn = true;
-        prefs.edit().putBoolean("ai_on", true).apply();
+        prefs.edit().putBoolean("ai_on", true).commit();
         if (compositionOn) setCompositionOn(false);
         aiSubjectU = -1f;
         aiSubjectV = -1f;
         if (aiOverlay != null) {
             aiOverlay.setActive(true);
             aiOverlay.clear();
-        }
-        if (aiController != null) {
-            aiController.start();
-            aiController.requestNow();
+            aiOverlay.setHint("轻点画面选定主角");
         }
         updateAiButton();
-        if (announce) toast("AI 构图已开启：点一下画面选主角，按提示移动手机");
+        if (announce) {
+            toast("AI 构图已开启：轻点画面选定主角");
+            showAiTutorialOnce();
+        }
+        return true;
+    }
+
+    /** 第一次开启时讲一遍怎么用，之后不再打扰。 */
+    private void showAiTutorialOnce() {
+        if (prefs.getBoolean("ai_tut", false)) return;
+        prefs.edit().putBoolean("ai_tut", true).apply();
+        new AlertDialog.Builder(this)
+                .setTitle("AI 构图怎么用")
+                .setMessage("1. 轻点画面里要拍的主角（人、宠物、物体都可以），出现十字标记即为选中。\n\n"
+                        + "2. 等几秒，AI 会框出主角和建议位置，并在画面边缘用箭头提示手机该往哪边移。\n\n"
+                        + "3. 按箭头移动手机，位置大致对上后会自动变焦；出现绿色「构图已就位 · 可以拍摄」并震动时，按快门即可。\n\n"
+                        + "点错了不要紧，再点一下画面就能重新选主角。")
+                .setPositiveButton("知道了", null)
+                .show();
     }
 
     private void showAiDialog() {
@@ -1349,9 +1380,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 llmConfig = c;
                 boolean want = sw.isChecked();
                 dlg.dismiss();
-                if (want) setAiOn(true);
-                else stopAi(false);
-                toast("大模型配置已保存");
+                if (want) {
+                    // 失败时 setAiOn 自己会说明原因，不要再盖一句“已保存”
+                    if (setAiOn(true, true)) toast("大模型配置已保存 · AI 构图已开启");
+                    else toast("大模型配置已保存");
+                } else {
+                    setAiOn(false, false);
+                    toast("大模型配置已保存");
+                }
             });
             dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
                 LlmConfig c = readLlmFields(urlEt, keyEt, modelEt);

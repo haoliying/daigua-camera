@@ -34,6 +34,7 @@ public class AiGuideOverlay extends View {
     private boolean analyzing;
     private String status;
     private boolean statusError;
+    private String hint;
     private float subjectU = -1f, subjectV = -1f;
     private float density;
 
@@ -106,6 +107,19 @@ public class AiGuideOverlay extends View {
         invalidate();
     }
 
+    /** 还没有选定主角时，底部常驻的操作提示。 */
+    public void setHint(String text) {
+        hint = text;
+        invalidate();
+    }
+
+    /** 重新选主角时先清掉上一次的框和方向，避免旧结果误导。 */
+    public void clearGuide() {
+        guide = null;
+        analyzing = false;
+        invalidate();
+    }
+
     public void setSubjectPoint(float u, float v) {
         subjectU = u;
         subjectV = v;
@@ -123,6 +137,7 @@ public class AiGuideOverlay extends View {
         analyzing = false;
         status = null;
         statusError = false;
+        hint = null;
         subjectU = -1f;
         subjectV = -1f;
         invalidate();
@@ -161,6 +176,8 @@ public class AiGuideOverlay extends View {
             drawStatusChip(canvas, c, status, statusError);
         } else if (analyzing && g == null) {
             drawStatusChip(canvas, c, "AI 正在分析构图…", false);
+        } else if ((g == null || !g.valid) && hint != null) {
+            drawBanner(canvas, c, hint, "先选定主角，再按提示移动", false);
         }
     }
 

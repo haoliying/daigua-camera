@@ -1,7 +1,7 @@
 # 呆瓜相机 · 项目上下文
 
 > 这份文档是项目交接/上下文快照，记录当前状态、设计决策、构建发布流程和待办。
-> 最近更新：2026-12-05（对应 v1.32，versionCode 33）。
+> 最近更新：2026-12-05（对应 v1.33，versionCode 34）。
 
 ---
 
@@ -41,13 +41,13 @@
 - 触摸、对焦圈、构图叠加、小精灵都按同一块 `previewL/T/R/B` 区域换算；点在黑边上不触发对焦。
 - 构图分析帧和分析用的相机画面保持同一视野（含软件变焦裁切），人脸框/对焦点坐标一致。
 
-## 3. 当前版本状态（v1.32）
+## 3. 当前版本状态（v1.33）
 
-- 版本：`versionName 1.32` / `versionCode 33`
+- 版本：`versionName 1.33` / `versionCode 34`
 - 内置场景：**40 个**（含「日常」「自动场景」两个固定预设）；参数已按手机主摄（约 f/1.8）重校，兼容华为常见机型，LEGACY 机型自动降级为 AE+EV
 - **新增 AI 能力**：`LlmConfig` + `LlmClient` + `AiCompositionGuide` + `AiCompositionController` + `AiGuideOverlay`，MainActivity 集成 AI 按钮、选点、开关、配置对话框；新增 `INTERNET` 权限
-- APK SHA-256：`8f11ba4283f5c370439570644ad8473f7e48844c3331fa0c6e616495385f67da`
-- 手册 PDF SHA-256：`2e5e7878bc39bfbeda16bbdb68d5678480c996e769d5ede68a4968d038d9ced1`
+- APK SHA-256：`0583e583d55fafe6fd9ca2d3516e47d97ee472c806e2c59edb94fabdff37b887`
+- 手册 PDF SHA-256：`fce7795e74d5eba044ae1c96913fabdcc42a6b2111d5becf72d5080a423b64eb`
 
 ## 4. 近期版本演进
 
@@ -64,6 +64,10 @@
   - 手动曝光预览补 `SENSOR_FRAME_DURATION`
 - **v1.27** 重新校准 38 个场景曝光（按手机 f/1.8 EV 对齐），需要慢门/高速快门的场景才手动曝光，其余改为自动曝光 + EV；新增 LEGACY 机型降级与 AWB OFF 能力检测
 - **v1.28** 新增 环形山·夜 / 环形山·晨 两个月面场景（40 个场景）
+- **v1.33** 识别纯文本模型，避免空等：
+  - `LlmClient.looksTextOnly()` 命中 Kimi K2/K1、DeepSeek、Qwen-Max/Plus/Turbo、Moonshot-v1、GLM-4 等 → `analyze` 立即报错并给出视觉模型示例；`LlmConfig.forceVision` + 设置窗勾选可强制尝试
+  - 「测试连接」改为抓一帧真实画面一起发（`LlmClient.test(cfg, jpeg)`），真正验证图片输入；取不到画面时退回文字测试并在结果里注明
+  - 等待文案不再说“网络慢”；连接超时 8s，区分连接超时与回复超时；失败保留上一次构图框
 - **v1.32** 提升 AI 分析反馈与可关闭性：
   - 分析期间 `showProgress` 每秒刷新「AI 分析中… N 秒」，≥15 秒追加「网络慢，可点画面重试」；成功即清空
   - 图片请求加 `detail: low`，`max_tokens` 降至 360，降低时延与费用

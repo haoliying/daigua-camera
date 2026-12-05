@@ -114,12 +114,54 @@ public class AiCompositionController {
         exec.shutdownNow();
     }
 
+    /** 连通性测试：优先带一张真实画面，确认模型真的能看图；取不到画面时退回文字测试。 */
     public void testConfig(LlmConfig cfg, TestCallback cb) {
-        LlmConfig copy = cfg == null ? null : cfg.copy();
+        final LlmConfig copy = cfg == null ? null : cfg.copy();
+        if (copy == null) {
+            main.post(() -> {
+                if (cb != null) cb.onResult(null, "配置为空");
+            });
+            return;
+        }
+        if (busy) {
+            runTextTest(copy, cb, "（AI 正在分析，仅验证了文字接口）");
+            return;
+        }
+        host.aiRequestFrame(new FrameCallback() {
+            @Override
+            public void onFrame(int[] argb, int width, int height) {
+                if (argb == null || width <= 0 || height <= 0) {
+                    runTextTest(copy, cb, "（未取到画面，仅验证了文字接口）");
+                    return;
+                }
+                final int[] frame = argb;
+                final int fw = width, fh = height;
+                exec.execute(() -> {
+                    String reply = null, error = null;
+                    try {
+                        reply = LlmClient.test(copy, jpegOf(frame, fw, fh, null));
+                    } catch (Throwable t) {
+                        error = messageOf(t);
+                    }
+                    final String r = reply, e = error;
+                    main.post(() -> {
+                        if (cb != null) cb.onResult(r, e);
+                    });
+                });
+            }
+
+            @Override
+            public void onFailed() {
+                runTextTest(copy, cb, "（未取到画面，仅验证了文字接口）");
+            }
+        });
+    }
+
+    private void runTextTest(final LlmConfig cfg, final TestCallback cb, final String prefix) {
         exec.execute(() -> {
             String reply = null, error = null;
             try {
-                reply = LlmClient.test(copy);
+                reply = prefix + LlmClient.test(cfg);
             } catch (Throwable t) {
                 error = messageOf(t);
             }
@@ -196,7 +238,7 @@ public class AiCompositionController {
                 String msg;
                 if (sec < 3) msg = "AI 正在分析…";
                 else msg = "AI 分析中… " + sec + " 秒";
-                if (sec >= 15) msg += "（网络慢，可点画面重试）";
+                if (sec >= 15) msg += "（仍在等待，可点画面重试）";
                 host.aiShowStatus(msg, false);
                 main.postDelayed(this, 1000);
             }
@@ -236,7 +278,6 @@ public class AiCompositionController {
         busy = false;
         lastAligned = false;
         host.aiShowAnalyzing(false);
-        host.aiShowGuide(null);
         host.aiShowStatus("分析失败：" + message, true);
         schedule(nextDelay);
     }

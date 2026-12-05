@@ -55,6 +55,7 @@ import android.view.WindowManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -1358,11 +1359,35 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         modelEt.setText(llmConfig == null ? LlmConfig.DEFAULT_MODEL : llmConfig.model);
         box.addView(modelEt, new LinearLayout.LayoutParams(MATCH, WRAP));
 
+        final boolean textOnly = LlmClient.looksTextOnly(
+                llmConfig == null ? LlmConfig.DEFAULT_MODEL : llmConfig.model);
+        final CheckBox forceCb = new CheckBox(this);
+        forceCb.setText("我的服务确认支持图片输入（强制尝试）");
+        forceCb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        forceCb.setTextColor(0xFF9AA0B2);
+        forceCb.setChecked(llmConfig != null && llmConfig.forceVision);
+        if (textOnly) {
+            TextView warn = new TextView(this);
+            warn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            warn.setTextColor(0xFFFF8FA3);
+            warn.setLineSpacing(dp(3), 1f);
+            warn.setText("注意：这个模型通常是纯文本模型，看不了图片，AI 构图会直接失败。"
+                    + "请换视觉模型（gpt-4o-mini / qwen-vl-max / glm-4v / gemini-2.0-flash 等）。"
+                    + "只有确认你的服务对同名模型也支持图片时，才勾选下面这项。");
+            LinearLayout.LayoutParams warnLp = new LinearLayout.LayoutParams(MATCH, WRAP);
+            warnLp.topMargin = dp(8);
+            box.addView(warn, warnLp);
+            LinearLayout.LayoutParams forceLp = new LinearLayout.LayoutParams(MATCH, WRAP);
+            forceLp.topMargin = dp(6);
+            box.addView(forceCb, forceLp);
+        }
+
         TextView tip = new TextView(this);
         tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         tip.setTextColor(0xFF9AA0B2);
         tip.setLineSpacing(dp(3), 1f);
         tip.setText("支持 OpenAI 兼容的视觉接口，接口地址必须用 https。\n"
+                + "「测试连接」会连同一张小图一起发，能真正验证模型是否支持图片输入。\n"
                 + "开启后每 5~7 秒会把一张约 512px 的取景缩略图发到你填写的服务器，会产生调用费用，请确认服务方可信。\n"
                 + "密钥只保存在本机应用私有目录，不会写进日志。\n"
                 + "拍照时点一下画面选主角；AI 会用箭头和文字告诉你手机往哪边移、自动拉近或拉远，到位后提醒按快门。");
@@ -1395,6 +1420,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     toast(err);
                     return;
                 }
+                c.forceVision = forceCb.isChecked();
                 c.save(this);
                 llmConfig = c;
                 dlg.dismiss();
@@ -1409,10 +1435,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     toast(err);
                     return;
                 }
+                c.forceVision = forceCb.isChecked();
                 c.save(this);
                 llmConfig = c;
                 updateAiButton();
-                toast("正在测试连接…");
+                toast("正在测试（含图片）…");
                 aiController.testConfig(c, (reply, error) -> {
                     if (isFinishing() || isDestroyed()) return;
                     String msg = error == null

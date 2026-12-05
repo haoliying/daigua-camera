@@ -18,7 +18,7 @@ import java.nio.charset.StandardCharsets;
  * 只依赖 HttpURLConnection，不引入第三方 SDK；接口地址必须是 https。
  */
 public final class LlmClient {
-    private static final int CONNECT_TIMEOUT_MS = 15_000;
+    private static final int CONNECT_TIMEOUT_MS = 8_000;
     private static final int READ_TIMEOUT_MS = 60_000;
     private static final int MAX_RESPONSE_BYTES = 1 << 20;
 
@@ -31,6 +31,10 @@ public final class LlmClient {
                                   int imageWidth, int imageHeight) throws IOException {
         if (cfg == null || !cfg.ready()) throw new IOException("大模型还没配置好");
         if (jpeg == null || jpeg.length == 0) throw new IOException("没有取到画面");
+        if (!cfg.forceVision && looksTextOnly(cfg.model)) {
+            throw new IOException(cfg.model.trim() + " 是纯文本模型，看不了图片；"
+                    + "请换成视觉模型（如 gpt-4o-mini、qwen-vl-max、glm-4v、gemini-2.0-flash）");
+        }
 
         String image = "data:image/jpeg;base64,"
                 + Base64.encodeToString(jpeg, Base64.NO_WRAP);
@@ -92,10 +96,41 @@ public final class LlmClient {
         return Math.max(lo, Math.min(hi, v));
     }
 
+    /**
+     * 粗略判断模型是不是“纯文本”：Kimi K2/K1、DeepSeek、Qwen-Max 等没有视觉输入。
+     * 命中后直接给出明确错误，避免用户对着“分析中”等上一分钟。
+     */
+    public static boolean looksTextOnly(String model) {
+        String m = model == null ? "" : model.toLowerCase(java.util.Locale.US).trim();
+        if (m.isEmpty()) return false;
+        if (m.contains("vl") || m.contains("vision") || m.contains("4v") || m.contains("omni")
+                || m.contains("4o") || m.contains("gpt-4") || m.contains("gpt-5")
+                || m.contains("gemini") || m.contains("claude") || m.contains("pixtral")
+                || m.contains("llava") || m.contains("internvl")) {
+            return false;
+        }
+        return m.contains("kimi-k2") || m.contains("kimi-k1") || m.contains("moonshot-v1")
+                || m.contains("deepseek") || m.contains("qwen-max") || m.contains("qwen-plus")
+                || m.contains("qwen-turbo") || m.contains("llama") || m.contains("mistral")
+                || m.contains("ernie") || m.contains("hunyuan") || m.contains("glm-4")
+                || m.contains("doubao");
+    }
+
     /** 连接测试：只发一句话，确认地址、密钥、模型名和额度是否可用。 */
     public static String test(LlmConfig cfg) throws IOException {
+        return test(cfg, null);
+    }
+
+    /** 带图连接测试：能真正验证模型是否支持图片输入。 */
+    public static String test(LlmConfig cfg, byte[] jpeg) throws IOException {
         if (cfg == null || !cfg.ready()) throw new IOException("请先填完整接口、密钥和模型");
-        String text = request(cfg, "这是一次连接测试，请只回复：OK", null, 12);
+        if (jpeg != null && jpeg.length > 0 && !cfg.forceVision && looksTextOnly(cfg.model)) {
+            throw new IOException(cfg.model.trim() + " 是纯文本模型，看不了图片；"
+                    + "请换成视觉模型（如 gpt-4o-mini、qwen-vl-max、glm-4v、gemini-2.0-flash）");
+        }
+        String image = (jpeg == null || jpeg.length == 0) ? null
+                : "data:image/jpeg;base64," + Base64.encodeToString(jpeg, Base64.NO_WRAP);
+        String text = request(cfg, "这是一次连接测试，请只回复：OK", image, 12);
         String t = text == null ? "" : text.trim();
         if (t.length() > 80) t = t.substring(0, 80);
         return t;
@@ -234,7 +269,11 @@ public final class LlmClient {
         } catch (java.net.ConnectException e) {
             throw new IOException("连不上接口服务器：检查网络或代理");
         } catch (java.net.SocketTimeoutException e) {
-            throw new IOException("请求超时：网络到接口较慢或服务不可达");
+            String m = e.getMessage() == null ? "" : e.getMessage().toLowerCase(java.util.Locale.US);
+            if (m.contains("connect")) {
+                throw new IOException("连接接口超时：该地址从手机网络不通（境外接口常需代理，建议换国内可访问的接口）");
+            }
+            throw new IOException("等待模型回复超时：模型排队或推理较慢，建议换更快的视觉模型");
         } catch (javax.net.ssl.SSLException e) {
             throw new IOException("HTTPS 握手失败：检查接口地址和系统时间");
         } catch (IOException e) {

@@ -12,6 +12,7 @@ public class LlmConfig {
     private static final String KEY_URL = "url";
     private static final String KEY_KEY = "key";
     private static final String KEY_MODEL = "model";
+    private static final String KEY_FORCE = "force_vision";
 
     public static final String DEFAULT_URL = "https://api.openai.com/v1";
     public static final String DEFAULT_MODEL = "gpt-4o-mini";
@@ -19,6 +20,8 @@ public class LlmConfig {
     public String baseUrl = DEFAULT_URL;
     public String apiKey = "";
     public String model = DEFAULT_MODEL;
+    /** 用户确认自己的服务对纯文本模型名也支持图片时，跳过能力拦截。 */
+    public boolean forceVision;
 
     public static LlmConfig load(Context ctx) {
         LlmConfig c = new LlmConfig();
@@ -27,6 +30,7 @@ public class LlmConfig {
         c.baseUrl = p.getString(KEY_URL, DEFAULT_URL);
         c.apiKey = p.getString(KEY_KEY, "");
         c.model = p.getString(KEY_MODEL, DEFAULT_MODEL);
+        c.forceVision = p.getBoolean(KEY_FORCE, false);
         return c;
     }
 
@@ -36,6 +40,7 @@ public class LlmConfig {
                 .putString(KEY_URL, baseUrl)
                 .putString(KEY_KEY, apiKey)
                 .putString(KEY_MODEL, model)
+                .putBoolean(KEY_FORCE, forceVision)
                 .apply();
     }
 
@@ -44,6 +49,7 @@ public class LlmConfig {
         c.baseUrl = baseUrl;
         c.apiKey = apiKey;
         c.model = model;
+        c.forceVision = forceVision;
         return c;
     }
 

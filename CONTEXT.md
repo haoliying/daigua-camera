@@ -1,7 +1,7 @@
 # 呆瓜相机 · 项目上下文
 
 > 这份文档是项目交接/上下文快照，记录当前状态、设计决策、构建发布流程和待办。
-> 最近更新：2026-12-05（对应 v1.30，versionCode 31）。
+> 最近更新：2026-12-05（对应 v1.31，versionCode 32）。
 
 ---
 
@@ -41,13 +41,13 @@
 - 触摸、对焦圈、构图叠加、小精灵都按同一块 `previewL/T/R/B` 区域换算；点在黑边上不触发对焦。
 - 构图分析帧和分析用的相机画面保持同一视野（含软件变焦裁切），人脸框/对焦点坐标一致。
 
-## 3. 当前版本状态（v1.30）
+## 3. 当前版本状态（v1.31）
 
-- 版本：`versionName 1.30` / `versionCode 31`
+- 版本：`versionName 1.31` / `versionCode 32`
 - 内置场景：**40 个**（含「日常」「自动场景」两个固定预设）；参数已按手机主摄（约 f/1.8）重校，兼容华为常见机型，LEGACY 机型自动降级为 AE+EV
 - **新增 AI 能力**：`LlmConfig` + `LlmClient` + `AiCompositionGuide` + `AiCompositionController` + `AiGuideOverlay`，MainActivity 集成 AI 按钮、选点、开关、配置对话框；新增 `INTERNET` 权限
-- APK SHA-256：`9e52193dca57e38985af9bed45c7da85f6369993a499a17e2ce48e442dfed83d`
-- 手册 PDF SHA-256：`ad32c2e450d72e34fed2802cf5a36f5322ce289d1c4bc00416e6467967409d0a`
+- APK SHA-256：`aec35145847634a5cf918c5252106ffe734711f35cfa9d90b313b1ae7bcb9e32`
+- 手册 PDF SHA-256：`19640c65276b05d9684dad62c4df6f97a2faa2351ed36f878e9bef9218946386`
 
 ## 4. 近期版本演进
 
@@ -64,6 +64,11 @@
   - 手动曝光预览补 `SENSOR_FRAME_DURATION`
 - **v1.27** 重新校准 38 个场景曝光（按手机 f/1.8 EV 对齐），需要慢门/高速快门的场景才手动曝光，其余改为自动曝光 + EV；新增 LEGACY 机型降级与 AWB OFF 能力检测
 - **v1.28** 新增 环形山·夜 / 环形山·晨 两个月面场景（40 个场景）
+- **v1.31** 修复「选定主角后提示分析失败」：
+  - `AiCompositionGuide.sanitize` 不再拒绝 <2% 的小框，按中心补到 2%；超大比值夹到 8 倍继续引导拉近（之前 >8 会被当成 1 直接“已合适”）
+  - `LlmClient.parseGuide`：模型回复不合格/没有主体时，用点选坐标生成本地兜底引导（`localGuide`），不再整次失败
+  - `request()` 对 400 自动降级参数（max_tokens → max_completion_tokens → 不带 token 限制；去掉 temperature）
+  - 连接 15s / 读取 60s / 总超时 75s；错误按 UnknownHost、Connect、Timeout、SSL、HTTP code 分别给出中文原因
 - **v1.30** 修复 AI 构图开关不持久 + 上手引导：
   - 默认拍摄方式是录像，录像下启用会被 `setAiOn` 拒绝，提示又被「已保存」覆盖 → 开关从未写入；现在启用时自动切到拍照（录制中明确拒绝），`ai_on` 用 `commit()` 同步写，配置不完整时不再清除开关
   - 开启后取景框底部常驻「轻点画面选定主角」，第一次开启弹三步教程；未选主角不分析，点选后立即重开一轮（`requestNow` 会作废旧代际请求）

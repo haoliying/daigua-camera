@@ -18,8 +18,8 @@ import java.nio.charset.StandardCharsets;
  * 只依赖 HttpURLConnection，不引入第三方 SDK；接口地址必须是 https。
  */
 public final class LlmClient {
-    private static final int CONNECT_TIMEOUT_MS = 10_000;
-    private static final int READ_TIMEOUT_MS = 40_000;
+    private static final int CONNECT_TIMEOUT_MS = 15_000;
+    private static final int READ_TIMEOUT_MS = 60_000;
     private static final int MAX_RESPONSE_BYTES = 1 << 20;
 
     private LlmClient() {
@@ -35,20 +35,61 @@ public final class LlmClient {
         String image = "data:image/jpeg;base64,"
                 + Base64.encodeToString(jpeg, Base64.NO_WRAP);
         String text = request(cfg, buildPrompt(hint, pointU, pointV), image, 520);
-        JSONObject json = extractJson(text);
-        JSONObject subject = json.optJSONObject("subject");
-        float[] s = bbox(subject, imageWidth, imageHeight);
-        if (s == null) throw new IOException("模型没找到主体，点一下要拍的人或物再试");
-        JSONObject target = json.optJSONObject("target");
-        float[] t = bbox(target, imageWidth, imageHeight);
-        String label = subject == null ? null : subject.optString("label", null);
-        if (label == null || label.trim().isEmpty()) label = json.optString("label", hint);
-        float zoom = (float) json.optDouble("zoom", 1.0);
-        String advice = json.optString("advice", json.optString("suggestion", ""));
-        AiGuide g = AiCompositionGuide.build(label, s, t, zoom, advice,
+        return parseGuide(text, hint, pointU, pointV,
+                curZoom, minZoom, maxZoom, imageWidth, imageHeight);
+    }
+
+    /** 解析模型回复；格式不合格但用户点选了主角时，退回本地构图建议。 */
+    private static AiGuide parseGuide(String text, String hint,
+                                      float pointU, float pointV,
+                                      float curZoom, float minZoom, float maxZoom,
+                                      int imageWidth, int imageHeight) throws IOException {
+        JSONObject json = null;
+        try {
+            json = extractJson(text);
+        } catch (IOException ignored) {
+            // 交给下面的本地兜底
+        }
+
+        if (json != null) {
+            JSONObject subject = json.optJSONObject("subject");
+            float[] s = bbox(subject, imageWidth, imageHeight);
+            JSONObject target = json.optJSONObject("target");
+            float[] t = bbox(target, imageWidth, imageHeight);
+            String label = subject == null ? null : subject.optString("label", null);
+            if (label == null || label.trim().isEmpty()) label = json.optString("label", hint);
+            float zoom = (float) json.optDouble("zoom", 1.0);
+            String advice = json.optString("advice", json.optString("suggestion", ""));
+            AiGuide g = AiCompositionGuide.build(label, s, t, zoom, advice,
+                    curZoom, minZoom, maxZoom);
+            if (g.valid) return g;
+        }
+
+        // 模型没给出可用框（没认出来 / 不按 JSON 回）：用用户点选的位置兜底，
+        // 至少还能给方向和变焦建议，不用一直卡在“分析失败”
+        if (pointU >= 0f && pointV >= 0f) {
+            AiGuide g = localGuide(pointU, pointV, hint,
+                    "AI 没返回可用结果，先用本地构图建议，可再点一次重试",
+                    curZoom, minZoom, maxZoom);
+            if (g.valid) return g;
+        }
+        throw new IOException(json == null
+                ? "模型没有按格式返回构图结果，请重试"
+                : "模型返回的主体位置不完整，请重试");
+    }
+
+    private static AiGuide localGuide(float u, float v, String hint, String advice,
+                                      float curZoom, float minZoom, float maxZoom) {
+        float w = 0.20f, h = 0.28f;
+        float x = clamp(u - w / 2f, 0f, 1f - w);
+        float y = clamp(v - h / 2f, 0f, 1f - h);
+        String label = hint == null || hint.trim().isEmpty() ? "主体" : hint.trim();
+        return AiCompositionGuide.build(label, new float[]{x, y, w, h}, null, 1f, advice,
                 curZoom, minZoom, maxZoom);
-        if (!g.valid) throw new IOException("模型返回的主体位置不完整，请重试");
-        return g;
+    }
+
+    private static float clamp(float v, float lo, float hi) {
+        return Math.max(lo, Math.min(hi, v));
     }
 
     /** 连接测试：只发一句话，确认地址、密钥、模型名和额度是否可用。 */
@@ -85,6 +126,17 @@ public final class LlmClient {
                 + "所有数值用 0~1 的小数；没有把握时也要给出最接近的估计，不要留空。";
     }
 
+    private static final class HttpError extends IOException {
+        final int code;
+        final String body;
+
+        HttpError(int code, String body) {
+            super("HTTP " + code);
+            this.code = code;
+            this.body = body;
+        }
+    }
+
     private static String request(LlmConfig cfg, String prompt, String imageDataUrl, int maxTokens)
             throws IOException {
         String endpoint = cfg.endpoint();
@@ -98,11 +150,42 @@ public final class LlmClient {
             throw new IOException("接口地址必须以 https:// 开头");
         }
 
+        // 先用最常见的 max_tokens；有些新模型只认 max_completion_tokens，
+        // 或不允许改 temperature，命中 400 时自动换一种再试
+        int tokenMode = 1;
+        boolean withTemp = true;
+        while (true) {
+            try {
+                return post(url, cfg, prompt, imageDataUrl, maxTokens, withTemp, tokenMode);
+            } catch (HttpError e) {
+                String low = e.body == null ? "" : e.body.toLowerCase(java.util.Locale.US);
+                boolean tokenIssue = e.code == 400
+                        && (low.contains("max_tokens") || low.contains("max_completion_tokens"));
+                if (tokenIssue && tokenMode == 1) {
+                    tokenMode = 2;
+                    continue;
+                }
+                if (tokenIssue && tokenMode == 2) {
+                    tokenMode = 0;
+                    continue;
+                }
+                if (e.code == 400 && low.contains("temperature") && withTemp) {
+                    withTemp = false;
+                    continue;
+                }
+                throw new IOException(httpError(e.code, e.body));
+            }
+        }
+    }
+
+    private static String post(URL url, LlmConfig cfg, String prompt, String imageDataUrl,
+                               int maxTokens, boolean withTemp, int tokenMode) throws IOException {
         JSONObject root = new JSONObject();
         try {
             root.put("model", cfg.model.trim());
-            root.put("temperature", 0.2);
-            root.put("max_tokens", maxTokens);
+            if (withTemp) root.put("temperature", 0.2);
+            if (tokenMode == 1) root.put("max_tokens", maxTokens);
+            else if (tokenMode == 2) root.put("max_completion_tokens", maxTokens);
             JSONArray content = new JSONArray();
             content.put(new JSONObject().put("type", "text").put("text", prompt));
             if (imageDataUrl != null) {
@@ -136,28 +219,52 @@ public final class LlmClient {
             InputStream in = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
             String text = in == null ? "" : readLimited(in, MAX_RESPONSE_BYTES);
             if (code < 200 || code >= 300) {
-                throw new IOException(httpError(code, text));
+                throw new HttpError(code, text);
             }
 
             String content = contentOf(text);
             if (content == null || content.trim().isEmpty()) {
-                throw new IOException("模型没有返回内容（请确认模型支持图片输入）");
+                throw new IOException("模型没有返回内容（请确认模型名支持图片输入）");
             }
             return content;
+        } catch (java.net.UnknownHostException e) {
+            throw new IOException("域名解析失败：检查网络，或换一个能访问的接口地址");
+        } catch (java.net.ConnectException e) {
+            throw new IOException("连不上接口服务器：检查网络或代理");
         } catch (java.net.SocketTimeoutException e) {
-            throw new IOException("请求超时，检查网络或换一个接口");
+            throw new IOException("请求超时：网络到接口较慢或服务不可达");
         } catch (javax.net.ssl.SSLException e) {
-            throw new IOException("HTTPS 连接失败，检查接口地址");
+            throw new IOException("HTTPS 握手失败：检查接口地址和系统时间");
+        } catch (IOException e) {
+            if (e instanceof HttpError) throw e;
+            String m = e.getMessage();
+            if (m == null || m.trim().isEmpty()) m = "网络异常";
+            throw new IOException("网络请求失败：" + (m.length() > 80 ? m.substring(0, 80) : m));
         } finally {
             if (conn != null) conn.disconnect();
         }
     }
 
     private static String httpError(int code, String body) {
-        if (code == 401 || code == 403) return "鉴权失败，请检查 API Key";
-        if (code == 404) return "接口地址不对（404）";
-        if (code == 429) return "请求太频繁或额度不足（429）";
-        if (code >= 500) return "模型服务出错（" + code + "）";
+        String low = body == null ? "" : body.toLowerCase(java.util.Locale.US);
+        if (code == 401 || code == 403) return "鉴权失败：API Key 不正确或没有权限";
+        if (code == 404) return "接口地址不对（404）：确认地址是否需要带 /v1";
+        if (code == 429) return "请求太频繁或额度不足（429），稍后再试";
+        if (code >= 500) return "模型服务出错（" + code + "），稍后重试";
+
+        if (code == 400) {
+            boolean imageIssue = low.contains("image")
+                    && (low.contains("support") || low.contains("not") || low.contains("invalid"));
+            if (imageIssue || low.contains("image_url")) {
+                return "当前模型不接受图片输入，请在设置里换一个视觉模型（如 gpt-4o-mini）";
+            }
+            if (low.contains("model")
+                    && (low.contains("not found") || low.contains("does not exist")
+                    || low.contains("invalid") || low.contains("unknown"))) {
+                return "模型名不对（400）：检查设置里填的模型名";
+            }
+        }
+
         String msg = "";
         try {
             JSONObject o = new JSONObject(body);

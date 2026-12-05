@@ -49,7 +49,9 @@ public final class AiCompositionGuide {
         float ratioW = t[2] / Math.max(0.01f, s[2]);
         float ratioH = t[3] / Math.max(0.01f, s[3]);
         float ratio = (float) Math.sqrt(Math.max(0.0001f, ratioW * ratioH));
-        if (!Float.isFinite(ratio) || ratio < 0.2f || ratio > 8f) ratio = 1f;
+        if (!Float.isFinite(ratio) || ratio <= 0f) ratio = 1f;
+        // 远处的小主体会算出很大的比值：夹到 8 倍继续引导拉近，而不是当成“已经合适”
+        ratio = clamp(ratio, 0.2f, 8f);
 
         boolean posOk = Math.abs(ex) <= TOL_X && Math.abs(ey) <= TOL_Y;
         boolean sizeOk = Math.abs(ratio - 1f) <= TOL_SIZE;
@@ -98,13 +100,23 @@ public final class AiCompositionGuide {
         sb.append(text);
     }
 
-    /** 当前主体框：宽高至少 2%，且必须落在画面内。 */
+    /** 当前主体框：宽高至少 2%（太小的框按中心扩到 2%，不直接判失败），且必须落在画面内。 */
     public static float[] sanitize(float[] b) {
         if (b == null || b.length < 4) return null;
         float x = b[0], y = b[1], w = b[2], h = b[3];
         if (!Float.isFinite(x) || !Float.isFinite(y)
                 || !Float.isFinite(w) || !Float.isFinite(h)) return null;
-        if (w < 0.02f || h < 0.02f) return null;
+        if (w <= 0f || h <= 0f) return null;
+        // 远处的小主体，模型常给出不到 2% 的框；按中心补到下限，继续给“拉近”的引导，
+        // 而不是整次分析判失败
+        if (w < 0.02f || h < 0.02f) {
+            float cx = x + w / 2f;
+            float cy = y + h / 2f;
+            w = Math.max(w, 0.02f);
+            h = Math.max(h, 0.02f);
+            x = cx - w / 2f;
+            y = cy - h / 2f;
+        }
         w = Math.min(w, 0.98f);
         h = Math.min(h, 0.98f);
         x = clamp(x, 0f, 1f - w);

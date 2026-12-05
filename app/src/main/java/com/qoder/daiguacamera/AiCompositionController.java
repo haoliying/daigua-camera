@@ -63,7 +63,7 @@ public class AiCompositionController {
     private static final long INTERVAL_ALIGNED_MS = 7_000;
     private static final long INTERVAL_ERROR_MS = 12_000;
     private static final long INTERVAL_NOT_READY_MS = 1_500;
-    private static final long REQUEST_TIMEOUT_MS = 45_000;
+    private static final long REQUEST_TIMEOUT_MS = 75_000;
 
     private final Host host;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -217,7 +217,7 @@ public class AiCompositionController {
         lastAligned = false;
         host.aiShowAnalyzing(false);
         host.aiShowGuide(null);
-        host.aiShowStatus("AI 分析失败：" + message, true);
+        host.aiShowStatus("分析失败：" + message, true);
         schedule(nextDelay);
     }
 

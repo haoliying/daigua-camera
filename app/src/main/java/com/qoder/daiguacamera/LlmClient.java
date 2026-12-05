@@ -19,7 +19,7 @@ import java.nio.charset.StandardCharsets;
  */
 public final class LlmClient {
     private static final int CONNECT_TIMEOUT_MS = 8_000;
-    private static final int READ_TIMEOUT_MS = 60_000;
+    private static final int READ_TIMEOUT_MS = 45_000;
     private static final int MAX_RESPONSE_BYTES = 1 << 20;
 
     private LlmClient() {
@@ -31,10 +31,6 @@ public final class LlmClient {
                                   int imageWidth, int imageHeight) throws IOException {
         if (cfg == null || !cfg.ready()) throw new IOException("大模型还没配置好");
         if (jpeg == null || jpeg.length == 0) throw new IOException("没有取到画面");
-        if (!cfg.forceVision && looksTextOnly(cfg.model)) {
-            throw new IOException(cfg.model.trim() + " 是纯文本模型，看不了图片；"
-                    + "请换成视觉模型（如 gpt-4o-mini、qwen-vl-max、glm-4v、gemini-2.0-flash）");
-        }
 
         String image = "data:image/jpeg;base64,"
                 + Base64.encodeToString(jpeg, Base64.NO_WRAP);
@@ -78,8 +74,16 @@ public final class LlmClient {
             if (g.valid) return g;
         }
         throw new IOException(json == null
-                ? "模型没有按格式返回构图结果，请重试"
-                : "模型返回的主体位置不完整，请重试");
+                ? "模型没有按 JSON 返回（回复：" + shortReply(text) + "）"
+                : "模型返回的主体位置不完整（回复：" + shortReply(text) + "）");
+    }
+
+    /** 把模型回复压成一小段，放进错误提示里方便排查。 */
+    private static String shortReply(String text) {
+        if (text == null) return "空";
+        String t = text.trim().replaceAll("\\s+", " ");
+        if (t.isEmpty()) return "空";
+        return t.length() > 120 ? t.substring(0, 120) + "…" : t;
     }
 
     private static AiGuide localGuide(float u, float v, String hint, String advice,
@@ -96,26 +100,6 @@ public final class LlmClient {
         return Math.max(lo, Math.min(hi, v));
     }
 
-    /**
-     * 粗略判断模型是不是“纯文本”：Kimi K2/K1、DeepSeek、Qwen-Max 等没有视觉输入。
-     * 命中后直接给出明确错误，避免用户对着“分析中”等上一分钟。
-     */
-    public static boolean looksTextOnly(String model) {
-        String m = model == null ? "" : model.toLowerCase(java.util.Locale.US).trim();
-        if (m.isEmpty()) return false;
-        if (m.contains("vl") || m.contains("vision") || m.contains("4v") || m.contains("omni")
-                || m.contains("4o") || m.contains("gpt-4") || m.contains("gpt-5")
-                || m.contains("gemini") || m.contains("claude") || m.contains("pixtral")
-                || m.contains("llava") || m.contains("internvl")) {
-            return false;
-        }
-        return m.contains("kimi-k2") || m.contains("kimi-k1") || m.contains("moonshot-v1")
-                || m.contains("deepseek") || m.contains("qwen-max") || m.contains("qwen-plus")
-                || m.contains("qwen-turbo") || m.contains("llama") || m.contains("mistral")
-                || m.contains("ernie") || m.contains("hunyuan") || m.contains("glm-4")
-                || m.contains("doubao");
-    }
-
     /** 连接测试：只发一句话，确认地址、密钥、模型名和额度是否可用。 */
     public static String test(LlmConfig cfg) throws IOException {
         return test(cfg, null);
@@ -124,10 +108,6 @@ public final class LlmClient {
     /** 带图连接测试：能真正验证模型是否支持图片输入。 */
     public static String test(LlmConfig cfg, byte[] jpeg) throws IOException {
         if (cfg == null || !cfg.ready()) throw new IOException("请先填完整接口、密钥和模型");
-        if (jpeg != null && jpeg.length > 0 && !cfg.forceVision && looksTextOnly(cfg.model)) {
-            throw new IOException(cfg.model.trim() + " 是纯文本模型，看不了图片；"
-                    + "请换成视觉模型（如 gpt-4o-mini、qwen-vl-max、glm-4v、gemini-2.0-flash）");
-        }
         String image = (jpeg == null || jpeg.length == 0) ? null
                 : "data:image/jpeg;base64," + Base64.encodeToString(jpeg, Base64.NO_WRAP);
         String text = request(cfg, "这是一次连接测试，请只回复：OK", image, 12);
@@ -222,13 +202,14 @@ public final class LlmClient {
             if (tokenMode == 1) root.put("max_tokens", maxTokens);
             else if (tokenMode == 2) root.put("max_completion_tokens", maxTokens);
             JSONArray content = new JSONArray();
-            content.put(new JSONObject().put("type", "text").put("text", prompt));
+            // 图片放在文字前：硅基流动的 InternVL 等模型要求这个顺序，Qwen/GLM 也兼容
             if (imageDataUrl != null) {
                 content.put(new JSONObject().put("type", "image_url")
                         .put("image_url", new JSONObject().put("url", imageDataUrl)
                                 // 构图判断不需要高分辨率，low 明显更快也更省
                                 .put("detail", "low")));
             }
+            content.put(new JSONObject().put("type", "text").put("text", prompt));
             JSONArray messages = new JSONArray();
             messages.put(new JSONObject().put("role", "user").put("content", content));
             root.put("messages", messages);
@@ -288,34 +269,37 @@ public final class LlmClient {
 
     private static String httpError(int code, String body) {
         String low = body == null ? "" : body.toLowerCase(java.util.Locale.US);
-        if (code == 401 || code == 403) return "鉴权失败：API Key 不正确或没有权限";
-        if (code == 404) return "接口地址不对（404）：确认地址是否需要带 /v1";
-        if (code == 429) return "请求太频繁或额度不足（429），稍后再试";
-        if (code >= 500) return "模型服务出错（" + code + "），稍后重试";
-
-        if (code == 400) {
-            boolean imageIssue = low.contains("image")
-                    && (low.contains("support") || low.contains("not") || low.contains("invalid"));
-            if (imageIssue || low.contains("image_url")) {
-                return "当前模型不接受图片输入，请在设置里换一个视觉模型（如 gpt-4o-mini）";
-            }
-            if (low.contains("model")
-                    && (low.contains("not found") || low.contains("does not exist")
-                    || low.contains("invalid") || low.contains("unknown"))) {
-                return "模型名不对（400）：检查设置里填的模型名";
-            }
+        String raw = body == null ? "" : body.trim().replaceAll("\\s+", " ");
+        if (raw.length() > 240) raw = raw.substring(0, 240) + "…";
+        String hint;
+        if (code == 401) {
+            hint = "鉴权失败（401）：API Key 不正确";
+        } else if (code == 403) {
+            boolean money = low.contains("balance") || low.contains("quota") || low.contains("credit")
+                    || low.contains("insufficient") || raw.contains("余额") || raw.contains("额度");
+            hint = money ? "账户余额不足或额度已用尽（403），请到服务商后台充值"
+                    : "没有权限（403）：API Key 或该模型的权限不对";
+        } else if (code == 404) {
+            hint = "接口地址不对（404）：确认地址是否要带 /v1，或该模型是否已下线";
+        } else if (code == 429) {
+            hint = "请求太频繁或额度不足（429），稍后再试";
+        } else if (code >= 500) {
+            hint = "模型服务出错（" + code + "），稍后重试";
+        } else if (code == 400
+                && (low.contains("image") || low.contains("image_url"))
+                && (low.contains("support") || low.contains("not") || low.contains("invalid"))) {
+            hint = "当前模型不接受图片输入（400）：请换视觉模型";
+        } else if (code == 400 && low.contains("model")
+                && (low.contains("not found") || low.contains("does not exist")
+                || low.contains("invalid") || low.contains("unknown"))) {
+            hint = "模型名不对（400）：检查设置里填的模型 ID";
+        } else if (code >= 200 && code < 300) {
+            hint = "接口返回内容无法解析";
+        } else {
+            hint = "接口报错 HTTP " + code;
         }
-
-        String msg = "";
-        try {
-            JSONObject o = new JSONObject(body);
-            JSONObject err = o.optJSONObject("error");
-            if (err != null) msg = err.optString("message", "");
-        } catch (Throwable ignored) {
-        }
-        if (msg.isEmpty()) msg = body == null ? "" : body.trim();
-        if (msg.length() > 120) msg = msg.substring(0, 120);
-        return "HTTP " + code + (msg.isEmpty() ? "" : "：" + msg);
+        if (raw.isEmpty()) return hint;
+        return hint + "\n接口返回：" + raw;
     }
 
     private static String contentOf(String text) throws IOException {
@@ -323,23 +307,44 @@ public final class LlmClient {
             JSONObject root = new JSONObject(text);
             JSONArray choices = root.optJSONArray("choices");
             if (choices == null || choices.length() == 0) return null;
-            JSONObject msg = choices.getJSONObject(0).optJSONObject("message");
+            JSONObject choice = choices.getJSONObject(0);
+            JSONObject msg = choice.optJSONObject("message");
             if (msg == null) return null;
-            Object content = msg.opt("content");
-            if (content instanceof String) return (String) content;
-            if (content instanceof JSONArray) {
-                StringBuilder sb = new StringBuilder();
-                JSONArray arr = (JSONArray) content;
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject part = arr.optJSONObject(i);
-                    if (part != null) sb.append(part.optString("text", ""));
-                }
-                return sb.toString();
+            String content = textOf(msg.opt("content"));
+            String finish = choice.optString("finish_reason", "");
+            if (content == null || content.trim().isEmpty()) {
+                // 少数模型把内容只放在 reasoning_content 里
+                content = textOf(msg.opt("reasoning_content"));
             }
-            return null;
+            if (content == null || content.trim().isEmpty()) {
+                if ("length".equals(finish)) {
+                    throw new IOException("模型回复被截断（思考占满了 max_tokens）："
+                            + "请换 Qwen3-VL-Instruct 这类非思考视觉模型");
+                }
+                return null;
+            }
+            if ("length".equals(finish)) {
+                throw new IOException("模型回复被截断（max_tokens 不够）：请换非思考视觉模型或再试");
+            }
+            return content;
         } catch (Exception e) {
+            if (e instanceof IOException) throw (IOException) e;
             throw new IOException("模型返回格式不对");
         }
+    }
+
+    private static String textOf(Object content) {
+        if (content instanceof String) return (String) content;
+        if (content instanceof JSONArray) {
+            StringBuilder sb = new StringBuilder();
+            JSONArray arr = (JSONArray) content;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject part = arr.optJSONObject(i);
+                if (part != null) sb.append(part.optString("text", ""));
+            }
+            return sb.toString();
+        }
+        return null;
     }
 
     private static JSONObject extractJson(String text) throws IOException {

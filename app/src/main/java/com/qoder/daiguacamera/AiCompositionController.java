@@ -8,6 +8,7 @@ import android.os.SystemClock;
 import java.io.ByteArrayOutputStream;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * AI 构图引导的节拍器：
@@ -58,17 +59,25 @@ public class AiCompositionController {
 
     public interface TestCallback {
         void onResult(String reply, String error);
+
+        /** 测试过程中的阶段提示，方便确认卡在哪一步。 */
+        default void onProgress(String message) {
+        }
     }
 
     private static final long INTERVAL_NORMAL_MS = 5_000;
     private static final long INTERVAL_ALIGNED_MS = 7_000;
     private static final long INTERVAL_ERROR_MS = 12_000;
     private static final long INTERVAL_NOT_READY_MS = 1_500;
-    private static final long REQUEST_TIMEOUT_MS = 75_000;
+    private static final long FRAME_TIMEOUT_MS = 4_000;
+    private static final long REQUEST_TIMEOUT_MS = 50_000;
+    private static final long TEST_TIMEOUT_MS = 30_000;
+    private static final long TEST_FRAME_TIMEOUT_MS = 3_000;
 
     private final Host host;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService exec = Executors.newSingleThreadExecutor();
+    private final ExecutorService testExec = Executors.newCachedThreadPool();
     private final Runnable tick = this::onTick;
 
     private boolean running;
@@ -112,6 +121,7 @@ public class AiCompositionController {
     public void destroy() {
         stop();
         exec.shutdownNow();
+        testExec.shutdownNow();
     }
 
     /** 连通性测试：优先带一张真实画面，确认模型真的能看图；取不到画面时退回文字测试。 */
@@ -123,53 +133,96 @@ public class AiCompositionController {
             });
             return;
         }
-        if (busy) {
-            runTextTest(copy, cb, "（AI 正在分析，仅验证了文字接口）");
-            return;
-        }
-        host.aiRequestFrame(new FrameCallback() {
-            @Override
-            public void onFrame(int[] argb, int width, int height) {
-                if (argb == null || width <= 0 || height <= 0) {
-                    runTextTest(copy, cb, "（未取到画面，仅验证了文字接口）");
-                    return;
-                }
-                final int[] frame = argb;
-                final int fw = width, fh = height;
-                exec.execute(() -> {
-                    String reply = null, error = null;
-                    try {
-                        reply = LlmClient.test(copy, jpegOf(frame, fw, fh, null));
-                    } catch (Throwable t) {
-                        error = messageOf(t);
-                    }
-                    final String r = reply, e = error;
-                    main.post(() -> {
-                        if (cb != null) cb.onResult(r, e);
-                    });
-                });
-            }
-
-            @Override
-            public void onFailed() {
-                runTextTest(copy, cb, "（未取到画面，仅验证了文字接口）");
-            }
-        });
+        new TestSession(copy, cb).begin();
     }
 
-    private void runTextTest(final LlmConfig cfg, final TestCallback cb, final String prefix) {
-        exec.execute(() -> {
-            String reply = null, error = null;
-            try {
-                reply = prefix + LlmClient.test(cfg);
-            } catch (Throwable t) {
-                error = messageOf(t);
-            }
-            final String r = reply, e = error;
-            main.post(() -> {
-                if (cb != null) cb.onResult(r, e);
+    /**
+     * 一次连接测试。三个阶段都有超时和提示：
+     * 取画面（3 秒）→ 请求模型（30 秒总超时），失败时把接口和模型名一起带回去。
+     */
+    private final class TestSession {
+        private final LlmConfig cfg;
+        private final TestCallback cb;
+        private final AtomicBoolean done = new AtomicBoolean(false);
+        private final AtomicBoolean frameSettled = new AtomicBoolean(false);
+        private final Runnable watchdog;
+
+        TestSession(LlmConfig cfg, TestCallback cb) {
+            this.cfg = cfg;
+            this.cb = cb;
+            this.watchdog = () -> fail("测试超时（" + (TEST_TIMEOUT_MS / 1000) + " 秒没有响应）\n"
+                    + "接口：" + cfg.endpoint() + "\n模型：" + cfg.model + "\n"
+                    + "可能是手机网络到该地址不通，或模型排队太久。");
+        }
+
+        void begin() {
+            main.postDelayed(watchdog, TEST_TIMEOUT_MS);
+            progress("正在取一张取景画面…");
+            main.postDelayed(() -> {
+                if (frameSettled.compareAndSet(false, true) && !done.get()) {
+                    textTest("（没等到取景画面，只验证了文字接口）");
+                }
+            }, TEST_FRAME_TIMEOUT_MS);
+            host.aiRequestFrame(new FrameCallback() {
+                @Override
+                public void onFrame(int[] argb, int width, int height) {
+                    if (!frameSettled.compareAndSet(false, true) || done.get()) return;
+                    if (argb == null || width <= 0 || height <= 0) {
+                        textTest("（取到的画面为空，只验证了文字接口）");
+                        return;
+                    }
+                    imageTest(argb, width, height);
+                }
+
+                @Override
+                public void onFailed() {
+                    if (frameSettled.compareAndSet(false, true) && !done.get()) {
+                        textTest("（没取到画面，只验证了文字接口）");
+                    }
+                }
             });
-        });
+        }
+
+        private void imageTest(final int[] argb, final int w, final int h) {
+            progress("画面已取到，正在请求模型（含图片）…");
+            testExec.execute(() -> {
+                try {
+                    ok(LlmClient.test(cfg, jpegOf(argb, w, h, null)));
+                } catch (Throwable t) {
+                    fail(messageOf(t));
+                }
+            });
+        }
+
+        private void textTest(final String prefix) {
+            progress("正在请求文字接口…");
+            testExec.execute(() -> {
+                try {
+                    ok(prefix + LlmClient.test(cfg));
+                } catch (Throwable t) {
+                    fail(messageOf(t));
+                }
+            });
+        }
+
+        private void progress(String msg) {
+            if (done.get() || cb == null) return;
+            main.post(() -> {
+                if (!done.get()) cb.onProgress(msg);
+            });
+        }
+
+        private void ok(String reply) {
+            if (!done.compareAndSet(false, true)) return;
+            main.removeCallbacks(watchdog);
+            if (cb != null) main.post(() -> cb.onResult(reply, null));
+        }
+
+        private void fail(String error) {
+            if (!done.compareAndSet(false, true)) return;
+            main.removeCallbacks(watchdog);
+            if (cb != null) main.post(() -> cb.onResult(null, error));
+        }
     }
 
     private void schedule(long delayMs) {
@@ -204,10 +257,18 @@ public class AiCompositionController {
         host.aiShowAnalyzing(true);
         showProgress(gen);
 
+        final AtomicBoolean frameSettled = new AtomicBoolean(false);
+        main.postDelayed(() -> {
+            if (gen == generation && busy && frameSettled.compareAndSet(false, true)) {
+                fail(gen, "取景画面还没准备好，稍后重试", INTERVAL_NOT_READY_MS);
+            }
+        }, FRAME_TIMEOUT_MS);
+
         host.aiRequestFrame(new FrameCallback() {
             @Override
             public void onFrame(int[] argb, int width, int height) {
-                if (gen != generation || !running) return;
+                if (gen != generation || !running || !busy) return;
+                if (!frameSettled.compareAndSet(false, true)) return;
                 if (argb == null || width <= 0 || height <= 0) {
                     main.post(() -> fail(gen, "取景画面为空", INTERVAL_NOT_READY_MS));
                     return;
@@ -218,12 +279,13 @@ public class AiCompositionController {
 
             @Override
             public void onFailed() {
+                if (!frameSettled.compareAndSet(false, true)) return;
                 main.post(() -> fail(gen, "取景画面还没准备好，稍后重试", INTERVAL_NOT_READY_MS));
             }
         });
 
         main.postDelayed(() -> {
-            if (gen == generation && busy) fail(gen, "分析超时", INTERVAL_ERROR_MS);
+            if (gen == generation && busy) fail(gen, "分析超时（" + (REQUEST_TIMEOUT_MS / 1000) + " 秒）", INTERVAL_ERROR_MS);
         }, REQUEST_TIMEOUT_MS);
     }
 

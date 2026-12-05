@@ -32,13 +32,13 @@ strong { color: #ffffff; }
 </head>
 <body><main>
 <h1 id="呆瓜相机--操作手册">呆瓜相机 · 操作手册</h1>
-<p>适用版本：<strong>v1.33</strong>（versionCode 34）<br />
+<p>适用版本：<strong>v1.34</strong>（versionCode 35）<br />
 系统要求：Android 7.0 及以上<br />
 包名：<code>com.qoder.daiguacamera</code></p>
 <hr />
 <h2 id="1-安装与首次启动">1. 安装与首次启动</h2>
 <ol>
-<li>安装 <code>daigua-camera-v1.33.apk</code>。如果手机提示“未知来源”，允许当前文件管理器安装即可。</li>
+<li>安装 <code>daigua-camera-v1.34.apk</code>。如果手机提示“未知来源”，允许当前文件管理器安装即可。</li>
 <li>首次打开会申请 <strong>相机</strong> 和 <strong>麦克风</strong> 权限：
 <ul>
 <li>相机：必需，否则无法预览和拍摄。</li>
@@ -420,9 +420,9 @@ strong { color: #ffffff; }
 <ul>
 <li><strong>服务地址</strong>：兼容 OpenAI Chat Completions 的接口地址，例如 <code>https://api.openai.com/v1</code>（只接受 https；程序会自动补上 <code>/chat/completions</code>）。</li>
 <li><strong>API Key</strong>：你的服务密钥，形如 <code>sk-...</code>。</li>
-<li><strong>模型</strong>：必须是<strong>能看图片的视觉模型</strong>，默认 <code>gpt-4o-mini</code>。可换 <code>gpt-4o</code>、<code>qwen-vl-max</code>、<code>glm-4v</code>、<code>gemini-2.0-flash</code>、<code>claude-3-5-sonnet</code> 等。 注意：<strong>Kimi K2 / K1、DeepSeek、Qwen-Max、Moonshot-v1 这类是纯文本模型，看不了图片</strong>，填进去会直接提示失败；若你的服务确认对同名模型也支持图片，可勾选「我的服务确认支持图片输入（强制尝试）」。</li>
+<li><strong>模型</strong>：必须是<strong>能看图片的视觉模型</strong>，默认 <code>gpt-4o-mini</code>。可换 <code>gpt-4o</code>、<code>qwen-vl-max</code>、<code>glm-4v</code>、<code>gemini-2.0-flash</code>、<code>claude-3-5-sonnet</code> 等。 用硅基流动时填：地址 <code>https://api.siliconflow.cn/v1</code>，模型 <code>Qwen/Qwen3-VL-8B-Instruct</code>（快、便宜、支持图片和 JSON），效果优先可换 <code>Qwen/Qwen3-VL-30B-A3B-Instruct</code>。 模型能不能看图以服务商为准：同样是「Kimi」或「DeepSeek」，不同平台、不同版本的视觉能力不一样，不要只看名字猜。</li>
 </ul></li>
-<li>点「测试连接」会<strong>连同一张小图一起发</strong>，返回「OK」才说明地址、密钥、模型和支持图片都可用；失败会提示具体原因（鉴权失败、地址不对、模型看不了图片等）。</li>
+<li>点「测试连接」会<strong>连同一张小图一起发</strong>，并依次提示「正在取景 / 正在请求模型」；结果窗口会写明接口、模型和模型的回复或失败原因，可点「复制详情」。</li>
 <li>打开<strong>窗口最上面</strong>的「启用 AI 构图引导（拍照）」后点「保存」。之后点「AI」按钮即可快速开关，长按「AI」修改配置。</li>
 <li>密钥只保存在本机应用私有空间，不会上传到别处，也不会写进日志。窗口底部会提示：<strong>分析时会把当前画面压缩后发到你配置的服务，可能产生费用</strong>；只在开启 AI 构图时才会联网。</li>
 </ol>
@@ -430,7 +430,7 @@ strong { color: #ffffff; }
 <ol>
 <li>点顶部「AI」直接开启（配置好之后）；还没配置过会自动打开设置窗，填好后打开最上面的「启用 AI 构图引导（拍照）」再点「保存」。长按「AI」可随时修改配置。如果当前停在录像，会自动切到拍照；第一次开启会弹出一个三步小教程，看完点「知道了」。</li>
 <li><strong>轻点画面里要拍的主角</strong>（人、宠物、物件都行），出现十字标记即已选定。没选之前，取景框底部会一直提示「轻点画面选定主角」，AI 也不会开始分析。</li>
-<li>选好后开始分析，画面顶部会显示「AI 正在分析…」并每秒更新秒数；超过 15 秒会提示「网络慢，可点画面重试」。完成后：
+<li>选好后开始分析，画面顶部会显示「AI 正在分析…」并每秒更新秒数；超过 15 秒会提示「仍在等待，可点画面重试」。完成后：
 <ul>
 <li><strong>珊瑚色框</strong>标出识别到的主角，<strong>青色虚线框</strong>标出模型建议的最佳位置（构图就位后变实线绿色）。</li>
 <li>画面边缘出现箭头，配底部提示条：「向左 / 向右 / 向上 / 向下移动手机」「自动拉近 / 自动拉远」。</li>
@@ -599,9 +599,14 @@ v1.30 已修复：之前默认在录像模式下打开开关会失败且提示�
 <li>如果只是模型这次没认出来，只要你点过主角，App 会先退回<strong>本地构图建议</strong>继续给方向和变焦，不会卡住；再点一下画面即可重试。</li>
 </ul>
 <p><strong>AI 构图一直显示「分析中」，最后超时</strong><br />
-最常见的原因是<strong>用了纯文本模型</strong>：Kimi K2 / K1（如 <code>Pro/moonshotai/Kimi-K2.6</code>）、DeepSeek、Qwen-Max、Moonshot-v1 等看不了图片，请求会一直挂着。换成视觉模型（<code>gpt-4o-mini</code>、<code>qwen-vl-max</code>、<code>glm-4v</code>、<code>gemini-2.0-flash</code> 等）即可；新版会在保存时直接提示。另一个原因是模型排队/推理慢，换更快的模型。可用「测试连接」验证——它会连同一张小图一起发。</p>
+先看「测试连接」的结果：现在会明确写出是<strong>模型不支持图片</strong>、<strong>Key 无效 / 余额不足</strong>、<strong>地址 404</strong>、<strong>超时</strong>还是<strong>回复被截断</strong>，并可复制详情。常见情况：</p>
+<ul>
+<li>模型看不了图片：换成视觉模型（硅基流动可用 <code>Qwen/Qwen3-VL-8B-Instruct</code>、<code>Qwen/Qwen3-VL-30B-A3B-Instruct</code>；其他服务可用 <code>gpt-4o-mini</code>、<code>qwen-vl-max</code>、<code>gemini-2.0-flash</code> 等）。</li>
+<li>余额不足或限流：到服务商后台充值或稍后再试。</li>
+<li>等待很久：换更小、更快的非思考视觉模型。</li>
+</ul>
 <p><strong>AI 构图报错怎么看</strong><br />
-先点顶部「AI」→「测试连接」：鉴权失败多半是 Key 写错或已失效，地址不存在会提示 404，限流（429）稍等再试。确认手机能上网、地址是 https、模型能看图。失败时不影响正常拍照，可先关掉 AI 手动构图。</p>
+先点顶部「AI」→「测试连接」：结果窗口会给出接口、模型和原始错误，可点「复制详情」。鉴权失败多半是 Key 写错或已失效，余额不足会明确提示，地址不存在是 404，限流（429）稍等再试。确认手机能上网、地址是 https、模型能看图。失败时不影响正常拍照，可先关掉 AI 手动构图。</p>
 <p><strong>AI 构图提示的方向和我想的相反</strong><br />
 提示指的是<strong>手机该移动的方向</strong>，不是主体。提示「向左移动手机」就把手机往左挪。另外大模型判断偶尔有偏差，以绿色「可以拍摄」和实际画面为准。</p>
 <p><strong>用 AI 构图会不会产生费用</strong><br />
@@ -613,7 +618,7 @@ v1.30 已修复：之前默认在录像模式下打开开关会失败且提示�
 <hr />
 <h2 id="12-版本与反馈">12. 版本与反馈</h2>
 <ul>
-<li>当前版本：v1.33（versionCode 34）</li>
+<li>当前版本：v1.34（versionCode 35）</li>
 <li>内置文档：点顶部「说明」，可离线查看 <strong>操作手册</strong> 和 <strong>更新说明</strong>，内容随 APK 一起安装</li>
 <li>历史更新：<a href="changelog.html">CHANGELOG.md</a></li>
 <li>项目与下载：<a href="https://github.com/haoliying/daigua-camera">https://github.com/haoliying/daigua-camera</a></li>

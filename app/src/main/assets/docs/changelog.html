@@ -32,7 +32,31 @@ strong { color: #ffffff; }
 </head>
 <body><main>
 <h1 id="版本更新说明">版本更新说明</h1>
-<p>呆瓜相机（Android）历史版本变更记录。最新版本：<strong>v1.33</strong>。</p>
+<p>呆瓜相机（Android）历史版本变更记录。最新版本：<strong>v1.34</strong>。</p>
+<h2 id="v134">v1.34</h2>
+<ul>
+<li><strong>修复：「测试连接」没有任何结果，一直停在测试中</strong>
+<ul>
+<li>取景画面拿不到时，以前会一直等，既不走文字测试也不报错；现在 3 秒取不到画面就自动改测文字接口</li>
+<li>整个测试加了 30 秒超时，任何情况下都会弹出「连接成功 / 连接失败」，不会再无声无息</li>
+<li>测试改到独立线程，不再排在正在进行的构图分析后面，避免因上一轮请求卡住而看起来没反应</li>
+</ul></li>
+<li><strong>失败原因写清楚，不再被状态条截断</strong>
+<ul>
+<li>结果窗口会列出接口地址、模型名、模型回复或<strong>接口原始返回</strong>（如 401 Key 无效、403 余额不足、400 不支持图片、404 地址不对、429 限流），可点「复制详情」</li>
+<li>测试过程中依次提示「正在取景 / 正在请求模型」，能看出卡在哪一步</li>
+<li>构图分析失败时，原因会额外用 Toast 提示一次，不再只有一行被截断的状态条</li>
+<li>模型返回被 <code>max_tokens</code> 截断、或只把内容放在 <code>reasoning_content</code> 时，也能识别并说明</li>
+</ul></li>
+<li><strong>取消「纯文本模型」的名字猜测</strong>
+<ul>
+<li>旧版按模型名拦截 Kimi / DeepSeek / GLM 等，误伤了硅基流动的 <code>Pro/moonshotai/Kimi-K2.6</code>、<code>THUDM/GLM-4.1V-9B-Thinking</code> 这类<strong>确实支持图片</strong>的模型</li>
+<li>现在不再按名字拦截（「强制尝试」勾选项一并去掉），模型能不能看图交给「测试连接」和接口返回判断</li>
+<li>设置窗补充硅基流动示例：<code>https://api.siliconflow.cn/v1</code> + <code>Qwen/Qwen3-VL-8B-Instruct</code></li>
+</ul></li>
+<li><strong>请求细节调整</strong>：图片改放在文字前面（兼容 InternVL 等对顺序有要求的模型）；读取超时 60 秒缩短到 45 秒，分析总超时 50 秒，失败反馈更快</li>
+<li>操作手册与版本更新说明同步更新</li>
+</ul>
 <h2 id="v133">v1.33</h2>
 <ul>
 <li><strong>修复：用纯文本模型时一直显示「分析中」，最后超时</strong>

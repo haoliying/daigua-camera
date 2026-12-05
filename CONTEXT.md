@@ -1,7 +1,7 @@
 # 呆瓜相机 · 项目上下文
 
 > 这份文档是项目交接/上下文快照，记录当前状态、设计决策、构建发布流程和待办。
-> 最近更新：2026-12-05（对应 v1.34，versionCode 35）。
+> 最近更新：2026-12-05（对应 v1.35，versionCode 36）。
 
 ---
 
@@ -41,9 +41,9 @@
 - 触摸、对焦圈、构图叠加、小精灵都按同一块 `previewL/T/R/B` 区域换算；点在黑边上不触发对焦。
 - 构图分析帧和分析用的相机画面保持同一视野（含软件变焦裁切），人脸框/对焦点坐标一致。
 
-## 3. 当前版本状态（v1.34）
+## 3. 当前版本状态（v1.35）
 
-- 版本：`versionName 1.34` / `versionCode 35`
+- 版本：`versionName 1.35` / `versionCode 36`
 - 内置场景：**40 个**（含「日常」「自动场景」两个固定预设）；参数已按手机主摄（约 f/1.8）重校，兼容华为常见机型，LEGACY 机型自动降级为 AE+EV
 - **新增 AI 能力**：`LlmConfig` + `LlmClient` + `AiCompositionGuide` + `AiCompositionController` + `AiGuideOverlay`，MainActivity 集成 AI 按钮、选点、开关、配置对话框；新增 `INTERNET` 权限
 - APK SHA-256：`0583e583d55fafe6fd9ca2d3516e47d97ee472c806e2c59edb94fabdff37b887`
@@ -64,6 +64,7 @@
   - 手动曝光预览补 `SENSOR_FRAME_DURATION`
 - **v1.27** 重新校准 38 个场景曝光（按手机 f/1.8 EV 对齐），需要慢门/高速快门的场景才手动曝光，其余改为自动曝光 + EV；新增 LEGACY 机型降级与 AWB OFF 能力检测
 - **v1.28** 新增 环形山·夜 / 环形山·晨 两个月面场景（40 个场景）
+- **v1.35** 测试连接不再依赖相机：`TestSession` 发送内置 96×96 JPEG（`testJpeg()`），并行探测取景画面并在结果里注明；`testRunning` 防并发；分析中跳过探测，避免覆盖 `analysisCallback`。
 - **v1.34** 让 AI 测试与分析失败可见：
   - 删除 `looksTextOnly` 名字猜测与 `forceVision`（误伤 Kimi-K2.6 / GLM-4.1V 等视觉模型），是否支持图片交给接口返回判断
   - `AiCompositionController.TestSession`：取帧 3 秒超时、总超时 30 秒、独立线程，永远回调；`TestCallback.onProgress` 提示阶段

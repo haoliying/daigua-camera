@@ -78,6 +78,7 @@ public class AiCompositionController {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService exec = Executors.newSingleThreadExecutor();
     private final ExecutorService testExec = Executors.newCachedThreadPool();
+    private final AtomicBoolean testRunning = new AtomicBoolean(false);
     private final Runnable tick = this::onTick;
 
     private boolean running;
@@ -124,7 +125,7 @@ public class AiCompositionController {
         testExec.shutdownNow();
     }
 
-    /** 连通性测试：优先带一张真实画面，确认模型真的能看图；取不到画面时退回文字测试。 */
+    /** 连通性测试：发一张内置测试图，确认地址、密钥、额度、模型是否真的能看图。 */
     public void testConfig(LlmConfig cfg, TestCallback cb) {
         final LlmConfig copy = cfg == null ? null : cfg.copy();
         if (copy == null) {
@@ -133,96 +134,124 @@ public class AiCompositionController {
             });
             return;
         }
+        if (!testRunning.compareAndSet(false, true)) {
+            main.post(() -> {
+                if (cb != null) cb.onResult(null, "已有测试正在进行，请稍候");
+            });
+            return;
+        }
         new TestSession(copy, cb).begin();
     }
 
     /**
-     * 一次连接测试。三个阶段都有超时和提示：
-     * 取画面（3 秒）→ 请求模型（30 秒总超时），失败时把接口和模型名一起带回去。
+     * 一次连接测试。请求模型时发一张内置测试图（不依赖相机），
+     * 同时探测取景画面是否正常；30 秒总超时，任何情况下都会回调一次。
      */
     private final class TestSession {
         private final LlmConfig cfg;
         private final TestCallback cb;
-        private final AtomicBoolean done = new AtomicBoolean(false);
-        private final AtomicBoolean frameSettled = new AtomicBoolean(false);
+        private final AtomicBoolean delivered = new AtomicBoolean(false);
+        private final AtomicBoolean modelDone = new AtomicBoolean(false);
+        private final AtomicBoolean frameDone = new AtomicBoolean(false);
         private final Runnable watchdog;
+        private volatile String reply;
+        private volatile String error;
+        private volatile String frameNote;
 
         TestSession(LlmConfig cfg, TestCallback cb) {
             this.cfg = cfg;
             this.cb = cb;
-            this.watchdog = () -> fail("测试超时（" + (TEST_TIMEOUT_MS / 1000) + " 秒没有响应）\n"
+            this.watchdog = () -> deliver("测试超时（" + (TEST_TIMEOUT_MS / 1000) + " 秒没有响应）\n"
                     + "接口：" + cfg.endpoint() + "\n模型：" + cfg.model + "\n"
                     + "可能是手机网络到该地址不通，或模型排队太久。");
         }
 
         void begin() {
             main.postDelayed(watchdog, TEST_TIMEOUT_MS);
-            progress("正在取一张取景画面…");
-            main.postDelayed(() -> {
-                if (frameSettled.compareAndSet(false, true) && !done.get()) {
-                    textTest("（没等到取景画面，只验证了文字接口）");
-                }
-            }, TEST_FRAME_TIMEOUT_MS);
-            host.aiRequestFrame(new FrameCallback() {
-                @Override
-                public void onFrame(int[] argb, int width, int height) {
-                    if (!frameSettled.compareAndSet(false, true) || done.get()) return;
-                    if (argb == null || width <= 0 || height <= 0) {
-                        textTest("（取到的画面为空，只验证了文字接口）");
-                        return;
+            progress("正在请求模型（含内置测试图）…");
+            // 画面探测只作为诊断信息，不参与成功与否
+            if (busy) {
+                frameNote("分析进行中，跳过检测");
+            } else {
+                main.postDelayed(() -> frameNote("取不到（相机预览没有出帧）"),
+                        TEST_FRAME_TIMEOUT_MS);
+                host.aiRequestFrame(new FrameCallback() {
+                    @Override
+                    public void onFrame(int[] argb, int width, int height) {
+                        if (argb == null || width <= 0 || height <= 0) {
+                            frameNote("取到的画面为空");
+                        } else {
+                            frameNote("正常（" + width + "×" + height + "）");
+                        }
                     }
-                    imageTest(argb, width, height);
-                }
 
-                @Override
-                public void onFailed() {
-                    if (frameSettled.compareAndSet(false, true) && !done.get()) {
-                        textTest("（没取到画面，只验证了文字接口）");
+                    @Override
+                    public void onFailed() {
+                        frameNote("取不到（相机预览没有出帧）");
                     }
+                });
+            }
+
+            testExec.execute(() -> {
+                try {
+                    reply = LlmClient.test(cfg, testJpeg());
+                } catch (Throwable t) {
+                    error = messageOf(t);
+                }
+                modelDone.set(true);
+                maybeDeliver();
+            });
+        }
+
+        private void frameNote(String note) {
+            main.post(() -> {
+                if (frameDone.compareAndSet(false, true)) {
+                    frameNote = note;
+                    maybeDeliver();
                 }
             });
         }
 
-        private void imageTest(final int[] argb, final int w, final int h) {
-            progress("画面已取到，正在请求模型（含图片）…");
-            testExec.execute(() -> {
-                try {
-                    ok(LlmClient.test(cfg, jpegOf(argb, w, h, null)));
-                } catch (Throwable t) {
-                    fail(messageOf(t));
-                }
-            });
+        private void maybeDeliver() {
+            if (!modelDone.get() || !frameDone.get()) return;
+            deliver(error);
         }
 
-        private void textTest(final String prefix) {
-            progress("正在请求文字接口…");
-            testExec.execute(() -> {
-                try {
-                    ok(prefix + LlmClient.test(cfg));
-                } catch (Throwable t) {
-                    fail(messageOf(t));
-                }
-            });
+        private void deliver(String err) {
+            if (!delivered.compareAndSet(false, true)) return;
+            testRunning.set(false);
+            main.removeCallbacks(watchdog);
+            String suffix = "\n\n取景画面：" + (frameNote == null ? "未检测" : frameNote);
+            final String r = err == null
+                    ? (reply == null ? "" : reply) + suffix
+                    : null;
+            final String e = err == null ? null : err + suffix;
+            if (cb != null) main.post(() -> cb.onResult(r, e));
         }
 
         private void progress(String msg) {
-            if (done.get() || cb == null) return;
+            if (delivered.get() || cb == null) return;
             main.post(() -> {
-                if (!done.get()) cb.onProgress(msg);
+                if (!delivered.get()) cb.onProgress(msg);
             });
         }
+    }
 
-        private void ok(String reply) {
-            if (!done.compareAndSet(false, true)) return;
-            main.removeCallbacks(watchdog);
-            if (cb != null) main.post(() -> cb.onResult(reply, null));
+    /** 内置测试图：深灰底 + 红色方块，小到几 KB，足以验证模型是否接受图片。 */
+    private static byte[] testJpeg() {
+        int w = 96, h = 96;
+        int[] px = new int[w * h];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                boolean box = x >= 28 && x < 68 && y >= 28 && y < 68;
+                px[y * w + x] = box ? 0xFFE53935 : 0xFF202020;
+            }
         }
-
-        private void fail(String error) {
-            if (!done.compareAndSet(false, true)) return;
-            main.removeCallbacks(watchdog);
-            if (cb != null) main.post(() -> cb.onResult(null, error));
-        }
+        Bitmap b = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        b.compress(Bitmap.CompressFormat.JPEG, 70, out);
+        b.recycle();
+        return out.toByteArray();
     }
 
     private void schedule(long delayMs) {

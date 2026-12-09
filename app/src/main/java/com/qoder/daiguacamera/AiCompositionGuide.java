@@ -12,6 +12,11 @@ public final class AiCompositionGuide {
     public static final float TOL_Y = 0.06f;
     /** 主体大小容差。 */
     public static final float TOL_SIZE = 0.15f;
+    /**
+     * 最多调整几轮：之后的下一轮直接给出「已调整到位」，
+     * 避免模型每次微调目标导致用户一直停不下来。
+     */
+    public static final int MAX_ADJUST_ROUNDS = 5;
 
     private AiCompositionGuide() {
     }
@@ -19,6 +24,37 @@ public final class AiCompositionGuide {
     public static AiGuide build(String label, float[] subject, float[] target,
                                 float modelZoom, String advice,
                                 float curZoom, float minZoom, float maxZoom) {
+        return evaluate(label, subject, target, modelZoom, advice,
+                curZoom, minZoom, maxZoom, 1f, false, false);
+    }
+
+    /**
+     * 用「锁定的目标框」重新计算一次引导。
+     * 同一轮拍摄里目标框保持不动，模型每次重新猜的目标不会再把用户支使得来回跑；
+     * 随着调整轮次增加逐步放宽容差，到达上限后直接判定到位。
+     *
+     * @param round    已经给过几次“还需要调整”的引导（从 0 开始）
+     * @param latched  上一轮已经到位；到位后要更宽容，避免轻微抖动就重新指挥
+     * @param mirrored 前置摄像头镜像预览：左右方向要反过来
+     */
+    public static AiGuide refine(AiGuide raw, float[] lockedTarget, int round,
+                                 boolean latched, boolean mirrored,
+                                 float curZoom, float minZoom, float maxZoom) {
+        if (raw == null || !raw.valid) return raw;
+        float[] subject = new float[]{raw.subjX, raw.subjY, raw.subjW, raw.subjH};
+        float[] target = lockedTarget != null ? lockedTarget
+                : new float[]{raw.targetX, raw.targetY, raw.targetW, raw.targetH};
+        float scale = 1f + Math.min(6, Math.max(0, round)) * 0.20f;
+        if (latched) scale = Math.max(scale, 1.8f);
+        boolean force = !latched && round >= MAX_ADJUST_ROUNDS;
+        return evaluate(raw.label, subject, target, 1f, raw.advice,
+                curZoom, minZoom, maxZoom, scale, force, mirrored);
+    }
+
+    private static AiGuide evaluate(String label, float[] subject, float[] target,
+                                    float modelZoom, String advice,
+                                    float curZoom, float minZoom, float maxZoom,
+                                    float tolScale, boolean forceAligned, boolean mirrored) {
         AiGuide g = new AiGuide();
         float[] s = sanitize(subject);
         if (s == null) return g;
@@ -53,28 +89,51 @@ public final class AiCompositionGuide {
         // 远处的小主体会算出很大的比值：夹到 8 倍继续引导拉近，而不是当成“已经合适”
         ratio = clamp(ratio, 0.2f, 8f);
 
-        boolean posOk = Math.abs(ex) <= TOL_X && Math.abs(ey) <= TOL_Y;
-        boolean sizeOk = Math.abs(ratio - 1f) <= TOL_SIZE;
-        g.aligned = posOk && sizeOk;
-
-        // 把主体往右推 = 手机往左移；把主体往下推 = 手机上抬。
-        g.moveX = ex > TOL_X ? -1 : (ex < -TOL_X ? 1 : 0);
-        g.moveY = ey > TOL_Y ? -1 : (ey < -TOL_Y ? 1 : 0);
-
         curZoom = Math.max(0.05f, curZoom);
         minZoom = Math.max(0.05f, Math.min(minZoom, curZoom));
         maxZoom = Math.max(minZoom, maxZoom);
+
+        float tolX = TOL_X * tolScale;
+        float tolY = TOL_Y * tolScale;
+        float tolSize = TOL_SIZE * tolScale;
+        boolean posOk = Math.abs(ex) <= tolX && Math.abs(ey) <= tolY;
+        // 变焦已经到头时，大小只差一点就不算问题，避免一直提示“靠近一点”
+        boolean zoomBlocked = ratio > 1f
+                ? curZoom >= maxZoom - 0.001f
+                : curZoom <= minZoom + 0.001f;
+        boolean sizeOk = Math.abs(ratio - 1f) <= tolSize
+                || (posOk && zoomBlocked && Math.abs(ratio - 1f) <= 0.30f);
+        g.aligned = posOk && sizeOk;
+
+        // 把主体往右推 = 手机往左移；把主体往下推 = 手机上抬。
+        g.moveX = ex > tolX ? -1 : (ex < -tolX ? 1 : 0);
+        g.moveY = ey > tolY ? -1 : (ey < -tolY ? 1 : 0);
+        // 前置镜像预览里，左右方向与实际移动手机的方向相反
+        if (mirrored) g.moveX = -g.moveX;
+
         g.zoomRatio = ratio;
 
         // 位置差太多时先别变焦，否则一边追主体一边缩放容易来回摆。
-        boolean canZoom = Math.abs(ex) <= 0.10f && Math.abs(ey) <= 0.12f;
-        float step = clamp((float) Math.pow(ratio, 0.7), 0.85f, 1.20f);
-        boolean wantZoom = !g.aligned && Math.abs(ratio - 1f) > 0.08f;
+        boolean canZoom = Math.abs(ex) <= 0.08f && Math.abs(ey) <= 0.10f;
+        // 每轮最多变 12%，接近目标时不容易冲过头
+        float step = clamp((float) Math.pow(ratio, 0.7), 0.88f, 1.12f);
+        boolean wantZoom = !g.aligned && !zoomBlocked && Math.abs(ratio - 1f) > 0.12f;
         float want = (canZoom && wantZoom) ? curZoom * step : curZoom;
         g.autoZoom = clamp(want, minZoom, maxZoom);
-        g.zooming = Math.abs(g.autoZoom - curZoom) > Math.max(0.01f, curZoom * 0.01f);
+        g.zooming = !forceAligned
+                && Math.abs(g.autoZoom - curZoom) > Math.max(0.01f, curZoom * 0.01f);
 
-        g.status = statusText(g, canZoom, sizeOk);
+        if (forceAligned) {
+            // 已经给过足够多轮引导：不再要求调整，直接收尾
+            g.aligned = true;
+            g.moveX = 0;
+            g.moveY = 0;
+            g.zooming = false;
+            g.autoZoom = curZoom;
+        }
+
+        g.status = forceAligned ? "已经调整到位，可以拍摄"
+                : statusText(g, canZoom, sizeOk);
         return g;
     }
 

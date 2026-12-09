@@ -32,13 +32,13 @@ strong { color: #ffffff; }
 </head>
 <body><main>
 <h1 id="呆瓜相机--操作手册">呆瓜相机 · 操作手册</h1>
-<p>适用版本：<strong>v1.36</strong>（versionCode 37）<br />
+<p>适用版本：<strong>v1.37</strong>（versionCode 38）<br />
 系统要求：Android 7.0 及以上<br />
 包名：<code>com.qoder.daiguacamera</code></p>
 <hr />
 <h2 id="1-安装与首次启动">1. 安装与首次启动</h2>
 <ol>
-<li>安装 <code>daigua-camera-v1.36.apk</code>。如果手机提示“未知来源”，允许当前文件管理器安装即可。</li>
+<li>安装 <code>daigua-camera-v1.37.apk</code>。如果手机提示“未知来源”，允许当前文件管理器安装即可。</li>
 <li>首次打开会申请 <strong>相机</strong> 和 <strong>麦克风</strong> 权限：
 <ul>
 <li>相机：必需，否则无法预览和拍摄。</li>
@@ -46,7 +46,7 @@ strong { color: #ffffff; }
 </ul></li>
 <li>Android 9 及以下在第一次保存照片/视频时会再申请一次存储权限，允许后才能写入相册。</li>
 <li>从 v1.6 及更早版本升级（旧包名 <code>com.qoder.cartooncamera</code>）需要先卸载旧版；v1.7 起包名已统一，可直接覆盖安装。</li>
-<li><strong>v1.29 起使用新的调试签名</strong>：如果从 v1.28 及更早版本覆盖安装时提示签名冲突，先卸载旧版再装。应用内的模式、场景、AI 配置等设置会重置，相册里的照片视频不受影响。</li>
+<li><strong>调试签名更换过两次（v1.29、v1.37）</strong>：如果覆盖安装时提示签名冲突，先卸载旧版再装。应用内的模式、场景、AI 配置等设置会重置，相册里的照片视频不受影响。</li>
 <li>AI 构图需要联网，网络权限（<code>INTERNET</code>）随应用声明；不开启 AI 功能时不会访问网络。</li>
 </ol>
 <hr />
@@ -493,8 +493,8 @@ strong { color: #ffffff; }
 <li>画面边缘出现箭头，配底部提示条：「向左 / 向右 / 向上 / 向下移动手机」「自动拉近 / 自动拉远」。</li>
 <li>把手机按箭头方向移动；位置大致对齐后，App 会<strong>自动逐级变焦</strong>，把主角调到合适大小（每次只走一小步，不会猛跳）。</li>
 </ul></li>
-<li>当主体落到最佳位置且大小合适时，出现绿色提示「<strong>构图已就位 · 可以拍摄</strong>」，并轻微震动一下——此时按快门即可。</li>
-<li>之后每约 5–7 秒自动复查一次；你或拍摄对象移动后，它会重新给出方向提示和变焦建议。构图已就位时复查间隔会拉长到 7 秒左右，省一点调用。</li>
+<li>当主体落到最佳位置且大小合适时，出现绿色提示「<strong>构图已就位 · 可以拍摄</strong>」，并轻微震动一下——此时按快门即可。第一次分析后目标位置就固定下来了，后面不会越调越偏。</li>
+<li>之后每约 5–7 秒自动复查一次；构图已就位时会进入「保持」状态，画面轻微晃动或模型偶尔误判都不会马上重新指挥，只有连续两次明显偏离才恢复方向提示。为了让拍摄能结束，最多引导约 5 轮，之后会直接提示「已经调整到位，可以拍摄」。</li>
 </ol>
 <p><strong>箭头方向怎么看</strong></p>
 <p>箭头指的是<strong>手机该移动的方向</strong>。例如提示「向左移动手机」，就是把手机往左挪（画面里的主体会相应往右走）。上下同理，提示「向上抬手机」时把手机往上抬。</p>
@@ -676,7 +676,7 @@ v1.30 已修复：之前默认在录像模式下打开开关会失败且提示�
 <hr />
 <h2 id="12-版本与反馈">12. 版本与反馈</h2>
 <ul>
-<li>当前版本：v1.36（versionCode 37）</li>
+<li>当前版本：v1.37（versionCode 38）</li>
 <li>内置文档：点顶部「说明」，可离线查看 <strong>操作手册</strong> 和 <strong>更新说明</strong>，内容随 APK 一起安装</li>
 <li>历史更新：<a href="changelog.html">CHANGELOG.md</a></li>
 <li>项目与下载：<a href="https://github.com/haoliying/daigua-camera">https://github.com/haoliying/daigua-camera</a></li>

@@ -1620,6 +1620,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
 
         @Override
+        public boolean aiMirrored() {
+            return mirror;
+        }
+
+        @Override
         public void aiApplyZoom(float z) {
             applyZoom(z);
         }

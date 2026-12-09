@@ -43,17 +43,20 @@
 - 构图分析帧和分析用的相机画面保持同一视野（含软件变焦裁切），人脸框/对焦点坐标一致。
 - 分析帧由 `CartoonRenderer` 的队列统一发放：构图助手、AI 构图、测试探测、滤镜推荐可同时请求，各自拿到同一帧，不再互相覆盖回调。
 - 滤镜分两条通道：预览/录像在 `FS_PLAIN_OES` 与 `FS_FINAL` 里用 `uF*` uniform 调色；照片在 `GalleryProcessor` 渲染后由 `MediaAdjust.apply` 做同样的 CPU 调色。
+- AI 构图收敛：`AiCompositionController` 在一次会话内锁定首个目标框（`targetLock`），后续用 `AiCompositionGuide.refine()` 按同一目标计算；容差随轮次放大，`MAX_ADJUST_ROUNDS=5` 后强制到位；到位后 `alignedLatch` 保持，连续两次明显偏离才恢复引导；前置镜像通过 `Host.aiMirrored()` 反转左右。
 
-## 3. 当前版本状态（v1.36）
+## 3. 当前版本状态（v1.37）
 
-- 版本：`versionName 1.36` / `versionCode 37`
+- 版本：`versionName 1.37` / `versionCode 38`
 - 内置场景：**40 个**（含「日常」「自动场景」两个固定预设）；参数已按手机主摄（约 f/1.8）重校，兼容华为常见机型，LEGACY 机型自动降级为 AE+EV
 - **新增 AI 能力**：`LlmConfig` + `LlmClient` + `AiCompositionGuide` + `AiCompositionController` + `AiGuideOverlay`，MainActivity 集成 AI 按钮、选点、开关、配置对话框；新增 `INTERNET` 权限
-- APK SHA-256：`ddee06d63b9e38f2c9e4fe3a5718c23e03159c98cb923da6442bc48203157a49`
-- 手册 PDF SHA-256：`9a55421817c92c17c0c402136697cc678befcf1afffd74b481141b5fed011f07`
+- **签名**：仓库内 `debug.keystore`（口令 `android`，仅调试用途）用于保持后续版本可覆盖升级
+- APK SHA-256：`9458573a420b8f3c4fdf6c2439b25ba90724975192fc36d017615167cebf8ed2`
+- 手册 PDF SHA-256：`9df7e3d5fbac1cd86d1bb24e30fd391f3c0cd94a7cfa1bdb37c6b7467206ae37`
 
 ## 4. 近期版本演进
 
+- **v1.37** 修复 AI 构图“总是让调整、停不下来”：锁定目标框、轮次上限 5 轮后强制到位、到位后保持（连续两次偏出才重开）、前置镜像方向修正、变焦限位宽容；提示词要求 target 稳定。
 - **v1.36** 新增相机滤镜：9 种手动滤镜（预览/录像/照片同参数），拍照时每 3.5 秒本地统计画面并推荐滤镜；分析帧改队列发放；`GalleryProcessor` 支持拍照与录像后处理套用滤镜。
 - **v1.21** 构图助手（P1 网格/主体/人脸/地平线、P2 建议与逆光动作、P3 对称/引导线）
 - **v1.22** 傻瓜模式新增 树叶、树（35 个场景）

@@ -38,6 +38,9 @@ public class AiCompositionController {
 
         float aiMaxZoom();
 
+        /** 前置摄像头镜像预览：左右引导方向要反过来。 */
+        boolean aiMirrored();
+
         void aiApplyZoom(float z);
 
         void aiShowAnalyzing(boolean on);
@@ -86,6 +89,12 @@ public class AiCompositionController {
     private int generation;
     private boolean lastAligned;
 
+    // 一次拍摄会话里的收敛状态：目标框锁定 + 轮次上限 + 到位后保持
+    private float[] targetLock;
+    private int adjustRounds;
+    private boolean alignedLatch;
+    private int offStreak;
+
     public AiCompositionController(Host host) {
         this.host = host;
     }
@@ -94,6 +103,7 @@ public class AiCompositionController {
         running = true;
         busy = false;
         lastAligned = false;
+        resetSession();
         generation++;   // 让上一轮还在路上的响应作废
         schedule(250);
     }
@@ -104,6 +114,7 @@ public class AiCompositionController {
         generation++;
         main.removeCallbacks(tick);
         lastAligned = false;
+        resetSession();
         try {
             host.aiShowAnalyzing(false);
         } catch (Throwable ignored) {
@@ -115,8 +126,17 @@ public class AiCompositionController {
         if (!running) start();
         generation++;
         busy = false;
+        resetSession();
         main.removeCallbacks(tick);
         main.postDelayed(tick, 180);
+    }
+
+    /** 新的一次构图：目标框重新锁定，轮次从头算。 */
+    private void resetSession() {
+        targetLock = null;
+        adjustRounds = 0;
+        alignedLatch = false;
+        offStreak = 0;
     }
 
     public void destroy() {
@@ -340,7 +360,7 @@ public class AiCompositionController {
         try {
             int[] dims = new int[2];
             byte[] jpeg = jpegOf(argb, w, h, dims);
-            AiGuide g = LlmClient.analyze(cfg, jpeg, host.aiSubjectHint(),
+            AiGuide raw = LlmClient.analyze(cfg, jpeg, host.aiSubjectHint(),
                     host.aiSubjectU(), host.aiSubjectV(),
                     host.aiZoom(), host.aiMinZoom(), host.aiMaxZoom(),
                     dims[0], dims[1]);
@@ -349,13 +369,51 @@ public class AiCompositionController {
                 busy = false;
                 host.aiShowAnalyzing(false);
                 host.aiShowStatus(null, false);
+
+                // 第一次拿到有效结果就锁定目标框；之后每轮都按同一个目标算，
+                // 模型每次重新猜的三分点不会再让用户来回跑。
+                if (targetLock == null && raw != null && raw.valid) {
+                    targetLock = new float[]{raw.targetX, raw.targetY, raw.targetW, raw.targetH};
+                }
+                AiGuide g = AiCompositionGuide.refine(raw, targetLock, adjustRounds,
+                        alignedLatch, host.aiMirrored(),
+                        host.aiZoom(), host.aiMinZoom(), host.aiMaxZoom());
+                if (g == null || !g.valid) {
+                    schedule(INTERVAL_NORMAL_MS);
+                    return;
+                }
+
+                if (alignedLatch) {
+                    if (g.aligned) {
+                        offStreak = 0;
+                        holdAligned(g);
+                        schedule(INTERVAL_ALIGNED_MS);
+                    } else if (++offStreak >= 2) {
+                        // 连续两次都明显偏了，才允许重新指挥，单帧抖动不打断
+                        alignedLatch = false;
+                        offStreak = 0;
+                        adjustRounds = 0;
+                        host.aiShowGuide(g);
+                        if (g.zooming) host.aiApplyZoom(g.autoZoom);
+                        lastAligned = false;
+                        schedule(INTERVAL_NORMAL_MS);
+                    } else {
+                        holdAligned(g);
+                        schedule(INTERVAL_ALIGNED_MS);
+                    }
+                    return;
+                }
+
                 host.aiShowGuide(g);
                 if (g.zooming) host.aiApplyZoom(g.autoZoom);
                 if (g.aligned) {
+                    alignedLatch = true;
+                    offStreak = 0;
                     if (!lastAligned) host.aiAligned(g);
                     lastAligned = true;
                 } else {
                     lastAligned = false;
+                    adjustRounds = Math.min(AiCompositionGuide.MAX_ADJUST_ROUNDS, adjustRounds + 1);
                 }
                 schedule(g.aligned ? INTERVAL_ALIGNED_MS : INTERVAL_NORMAL_MS);
             });
@@ -364,11 +422,28 @@ public class AiCompositionController {
         }
     }
 
+    /** 已经到位：即使这一帧模型说“还差一点”，也保持不指挥，只有连续两次才解除。 */
+    private void holdAligned(AiGuide g) {
+        g.aligned = true;
+        g.moveX = 0;
+        g.moveY = 0;
+        g.zooming = false;
+        g.autoZoom = host.aiZoom();
+        g.status = "保持这个构图，可以拍摄";
+        host.aiShowGuide(g);
+    }
+
     private void fail(int gen, String message, long nextDelay) {
         if (gen != generation || !running) return;
         busy = false;
-        lastAligned = false;
         host.aiShowAnalyzing(false);
+        if (alignedLatch) {
+            // 已经到位后网络抖动不影响拍摄：保留构图提示，不重置到位状态
+            host.aiShowStatus("已保持当前构图（分析稍后重试）", false);
+            schedule(nextDelay);
+            return;
+        }
+        lastAligned = false;
         host.aiShowStatus("分析失败：" + message, true);
         schedule(nextDelay);
     }

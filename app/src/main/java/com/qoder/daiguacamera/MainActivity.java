@@ -162,6 +162,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     /** 录像手动快门上限：1/30 秒，超过会掉帧。 */
     private static final long VIDEO_MAX_EXPOSURE_NS = 1_000_000_000L / 30;
+    /** 放大超过这个倍数后显示取景导航小窗（类似华为相机）。 */
+    private static final float ZOOM_MAP_THRESHOLD = 2f;
 
     private TextView videoPill, photoPill;
     private TextView subNormalPill, subProPill, subIdiotPill, subNegativePill;
@@ -340,6 +342,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         cameraController = new CameraController(this);
         cameraController.setFaceDetectEnabled(compositionOn);
         aiController = new AiCompositionController(new AiHost());
+        cameraController.setZoomChangedListener(this::syncZoomUi);
 
         buildUi();
         if (aiOverlay != null) aiOverlay.setActive(aiOn);
@@ -881,6 +884,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                         || e.getActionMasked() == MotionEvent.ACTION_CANCEL) {
                     pinching = false;
                 }
+                return true;
+            }
+            // 点击取景导航小窗直接回到 1×（华为相机式交互）
+            float[] zmap = renderer != null ? renderer.getZoomMapRect() : null;
+            if (zmap != null && e.getActionMasked() == MotionEvent.ACTION_DOWN
+                    && e.getX() >= zmap[0] && e.getX() <= zmap[2]
+                    && e.getY() >= zmap[1] && e.getY() <= zmap[3]) {
+                applyZoom(1f);
                 return true;
             }
             float w = v.getWidth();
@@ -1768,6 +1779,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
         if (renderer != null) renderer.setExtraZoom(cameraController.extraZoom());
         updateZoomChip();
+        updateZoomMap();
         updateWideUi();
     }
 
@@ -1815,6 +1827,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
         if (renderer != null) renderer.setExtraZoom(cameraController.extraZoom());
         updateZoomChip();
+        updateZoomMap();
+    }
+
+    /** 倍率超过阈值时显示取景导航小窗，亮框 = 1 / 倍率（当前视图占完整正常视野的比例）。 */
+    private void updateZoomMap() {
+        if (renderer == null) return;
+        float z = cameraController != null ? displayZoom() : 1f;
+        boolean on = z >= ZOOM_MAP_THRESHOLD;
+        renderer.setZoomMap(on, on ? 1f / z : 1f, dp(104), dp(12));
     }
 
     private void updateZoomChip() {

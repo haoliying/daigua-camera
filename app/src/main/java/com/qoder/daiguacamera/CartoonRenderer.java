@@ -93,7 +93,7 @@ public class CartoonRenderer {
 
     private int fboA, fboB, texA, texB, fboW, fboH, halfW, halfH;
     private int quadBuf;
-    private Program progDown, progBlur, progFinal, progSprite, progCopy, progPlain;
+    private Program progDown, progBlur, progFinal, progSprite, progCopy, progPlain, progSolid;
     private boolean frameScheduled;
 
     // 小精灵：内容缩略图 + 状态机 + 传感器运动
@@ -108,6 +108,14 @@ public class CartoonRenderer {
     private float cropX = 1f, cropY = 1f;
     /** 超出设备数码变焦上限后的软件放大倍数（>=1）。 */
     private volatile float extraZoom = 1f;
+
+    /** 高倍变焦导航小窗：显示完整视野参考图，并用高亮框标出当前放大视图的范围。 */
+    private volatile boolean zoomMapOn = false;
+    /** 当前放大视图占完整正常视野的比例（0–1），框始终居中。 */
+    private volatile float zoomMapBox = 1f;
+    private volatile int zoomMapSizePx = 104;
+    private volatile int zoomMapMarginPx = 12;
+    private volatile float[] zoomMapRect;
 
     private final float[] texMatrix = new float[16];
     private volatile StylePreset style = StylePreset.ALL[0];
@@ -154,6 +162,23 @@ public class CartoonRenderer {
     /** 设备变焦到顶后，渲染层继续裁切放大（只影响预览和录像）。 */
     public void setExtraZoom(float z) {
         extraZoom = Math.max(1f, Math.min(100f, z));
+    }
+
+    /**
+     * 高倍变焦导航小窗：boxFraction 为当前放大视图占完整正常视野的比例（例如 4× 时为 0.25）。
+     * sizePx / marginPx 为取景窗口内的像素尺寸，关闭时传 on=false。
+     */
+    public void setZoomMap(boolean on, float boxFraction, int sizePx, int marginPx) {
+        zoomMapOn = on;
+        zoomMapBox = Math.max(0.01f, Math.min(1f, boxFraction));
+        zoomMapSizePx = Math.max(48, sizePx);
+        zoomMapMarginPx = Math.max(4, marginPx);
+        if (!on) zoomMapRect = null;
+    }
+
+    /** 小窗在 SurfaceView 坐标系中的矩形 [l, t, r, b]（左上角原点），关闭时返回 null。 */
+    public float[] getZoomMapRect() {
+        return zoomMapOn ? zoomMapRect : null;
     }
 
     /** 开关小精灵；关闭时清空现有精灵。 */
@@ -681,6 +706,7 @@ public class CartoonRenderer {
             if (progSprite != null) progSprite.delete();
             if (progCopy != null) progCopy.delete();
             if (progPlain != null) progPlain.delete();
+            if (progSolid != null) progSolid.delete();
         }
         progDown = null;
         progBlur = null;
@@ -688,6 +714,8 @@ public class CartoonRenderer {
         progSprite = null;
         progCopy = null;
         progPlain = null;
+        progSolid = null;
+        zoomMapRect = null;
         deleteContentTarget();
         deleteAnalysisTarget();
         failPendingFrames();
@@ -890,10 +918,102 @@ public class CartoonRenderer {
             });
         }
 
+        // 导航小窗只画在预览上，不进入照片、录像和抓帧
+        if (target == previewSurface && zoomMapOn) {
+            drawZoomMap(cx, cy, mirror);
+        }
+
         EGL14.eglSwapBuffers(eglDisplay, target);
     }
 
-    // ------------------------------------------------------------------ 构图分析帧
+    // ------------------------------------------------------------------ 高倍变焦导航小窗
+
+    /**
+     * 在预览左上角画一个类似华为相机的取景导航小窗：
+     * 深色底 + 三分网格代表 1× 完整正常视野，居中亮框代表当前放大视图，
+     * 框内填入与主画面一致的实时缩略图，框外即当前看不到的内容。
+     */
+    private void drawZoomMap(float mainCropX, float mainCropY, boolean mainMirror) {
+        if (progSolid == null || progPlain == null || cameraTextureId == 0) return;
+        int vw = previewW, vh = previewH;
+        if (vw < 40 || vh < 40) return;
+        int size = Math.max(56, Math.min(zoomMapSizePx, Math.min(vw, vh) / 2));
+        int margin = Math.max(4, zoomMapMarginPx);
+        int l = (contentL >= 0 && contentR > contentL) ? contentL + margin : margin;
+        int t = (contentT >= 0 && contentB > contentT) ? contentT + margin : margin;
+        if (l + size > vw - margin) l = Math.max(margin, vw - margin - size);
+        if (t + size > vh - margin) t = Math.max(margin, vh - margin - size);
+        zoomMapRect = new float[]{l, t, l + size, t + size};
+
+        GLES20.glDisable(GLES20.GL_BLEND);
+        // 白色外框 + 深色底
+        fillRect(progSolid, l, t, size, size, 0xFFF2F2F6, vw, vh);
+        int pad = Math.max(2, Math.round(size * 0.025f));
+        int ix = l + pad, iy = t + pad, iw = size - pad * 2, ih = size - pad * 2;
+        fillRect(progSolid, ix, iy, iw, ih, 0xFF141720, vw, vh);
+        // 参考全图与取景画面保持同一宽高比，避免缩略图被拉伸
+        float mapAspect = fboW > 0 && fboH > 0 ? fboW / (float) fboH : 0.75f;
+        if (contentL >= 0 && contentR > contentL && contentB > contentT) {
+            mapAspect = (contentR - contentL) / (float) (contentB - contentT);
+        }
+        int aw = iw, ah = Math.round(iw / mapAspect);
+        if (ah > ih) {
+            ah = ih;
+            aw = Math.max(8, Math.round(ih * mapAspect));
+        }
+        int ax = ix + (iw - aw) / 2, ay = iy + (ih - ah) / 2;
+        fillRect(progSolid, ax, ay, aw, ah, 0xFF1C202B, vw, vh);
+        // 三分网格，让“完整视野”的范围一眼可辨
+        int grid = Math.max(1, Math.round(size * 0.008f));
+        int gridColor = 0xFF353B49;
+        fillRect(progSolid, ax + aw / 3, ay, grid, ah, gridColor, vw, vh);
+        fillRect(progSolid, ax + aw * 2 / 3, ay, grid, ah, gridColor, vw, vh);
+        fillRect(progSolid, ax, ay + ah / 3, aw, grid, gridColor, vw, vh);
+        fillRect(progSolid, ax, ay + ah * 2 / 3, aw, grid, gridColor, vw, vh);
+
+        // 当前放大视图在完整视野中的范围（中心裁切，始终居中）
+        float f = Math.max(0.01f, Math.min(1f, zoomMapBox));
+        int bw = Math.max(6, Math.round(aw * f));
+        int bh = Math.max(6, Math.round(ah * f));
+        int bx = ax + (aw - bw) / 2;
+        int by = ay + (ah - bh) / 2;
+
+        // 框内显示与主画面完全一致的实时缩略画面
+        GLES20.glViewport(bx, vh - (by + bh), bw, bh);
+        Program p = progPlain;
+        GLES20.glUseProgram(p.id);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTextureId);
+        GLES20.glUniform1i(p.u("uVideo"), 0);
+        GLES20.glUniform2f(p.u("uCrop"), mainCropX, mainCropY);
+        GLES20.glUniform1f(p.u("uMirror"), mainMirror ? 1f : 0f);
+        GLES20.glUniformMatrix4fv(p.u("uTexMatrix"), 1, false, texMatrix, 0);
+        GLES20.glUniform2f(p.u("uTexel"), 1f / Math.max(1, fboW), 1f / Math.max(1, fboH));
+        GLES20.glUniform1f(p.u("uTime"), animTime);
+        GLES20.glUniform1f(p.u("uNegOn"), 0f);
+        GLES20.glUniform1f(p.u("uFOn"), 0f);
+        drawQuad(p);
+
+        // 暖黄色高亮框边，标出当前放大视图在完整视野中的位置
+        int stroke = Math.max(2, Math.round(size * 0.022f));
+        int frameColor = 0xFFFFC24D;
+        fillRect(progSolid, bx, by, bw, stroke, frameColor, vw, vh);
+        fillRect(progSolid, bx, by + bh - stroke, bw, stroke, frameColor, vw, vh);
+        fillRect(progSolid, bx, by, stroke, bh, frameColor, vw, vh);
+        fillRect(progSolid, bx + bw - stroke, by, stroke, bh, frameColor, vw, vh);
+    }
+
+    private void fillRect(Program p, int x, int y, int w, int h, int argb, int vw, int vh) {
+        if (w <= 0 || h <= 0) return;
+        GLES20.glViewport(x, vh - (y + h), w, h);
+        GLES20.glUseProgram(p.id);
+        float a = ((argb >>> 24) & 0xFF) / 255f;
+        float r = ((argb >>> 16) & 0xFF) / 255f;
+        float g = ((argb >>> 8) & 0xFF) / 255f;
+        float b = (argb & 0xFF) / 255f;
+        GLES20.glUniform4f(p.u("uColor"), r, g, b, a);
+        drawQuad(p);
+    }
 
     private void ensureAnalysisTarget(int w, int h) {
         if (analysisFbo != 0 && analysisW == w && analysisH == h) return;
@@ -1264,6 +1384,7 @@ public class CartoonRenderer {
             progSprite = new Program(SpriteShaders.VS_SPRITE, SpriteShaders.FS_SPRITE);
             progCopy = new Program(VS_PLAIN, SpriteShaders.FS_COPY);
             progPlain = new Program(VS_FINAL, FS_PLAIN_OES);
+            progSolid = new Program(VS_PLAIN, FS_SOLID);
             return true;
         } catch (Throwable t) {
             notifyError("滤镜着色器编译失败：" + t.getMessage());
@@ -1346,6 +1467,15 @@ public class CartoonRenderer {
             "void main() {",
             "  vUv = aPos;",
             "  gl_Position = vec4(aPos * 2.0 - 1.0, 0.0, 1.0);",
+            "}"
+    );
+
+    /** 纯色填充：用于变焦导航小窗的底板、网格与高亮框。 */
+    static final String FS_SOLID = glsl(
+            "precision mediump float;",
+            "uniform vec4 uColor;",
+            "void main() {",
+            "  gl_FragColor = uColor;",
             "}"
     );
 

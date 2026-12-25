@@ -83,10 +83,14 @@ public class CameraController {
     // 数码变焦：用裁切区域实现，兼容到 API 24；API 30+ 优先用 CONTROL_ZOOM_RATIO
     private volatile float minZoom = 1f;
     private volatile float maxZoom = 1f;
+    private volatile float scalerMax = 1f;
     private volatile float zoom = 1f;
     private volatile boolean zoomKnown = false;
     private volatile boolean zoomRatioSupported = false;
     private volatile float ratioMax = 1f;
+    /** 运行时 HAL 变焦上限：-1 表示用设备声明值；机型拒绝变焦请求时降为 1f，剩余倍数全部交给渲染层软件裁切。 */
+    private volatile float halZoomCap = -1f;
+    private volatile Runnable zoomChangedListener;
     /** 当前打开的具体摄像头 ID（后置主摄 / 后置广角可能是不同 ID）。 */
     private volatile String activeCameraId;
     /** 超广角相对主摄的等效倍数，例如 0.55。 */
@@ -383,8 +387,21 @@ public class CameraController {
         return hz > 0.0001f ? Math.max(1f, zoom / hz) : 1f;
     }
 
+    /** 真正下发给相机 HAL 的变焦：受设备上限和运行时降级上限双重约束。 */
     private float halZoom() {
-        return Math.min(maxZoom, Math.max(minZoom, zoom));
+        float z = Math.min(maxZoom, Math.max(minZoom, zoom));
+        if (halZoomCap >= 0f && z > halZoomCap) z = halZoomCap;
+        return z;
+    }
+
+    /** HAL 变焦被机型降级时通知界面重新同步软件放大倍数。 */
+    public void setZoomChangedListener(Runnable listener) {
+        this.zoomChangedListener = listener;
+    }
+
+    private void notifyZoomChanged() {
+        Runnable r = zoomChangedListener;
+        if (r != null) mainHandler.post(r);
     }
 
     /** 设置变焦倍数；界面量程 0.1×–100×，设备上限之外用软件裁切补足。 */
@@ -398,6 +415,7 @@ public class CameraController {
             handler.removeCallbacks(applyRepeatingRunnable);
             handler.post(applyRepeatingRunnable);
         }
+        notifyZoomChanged();
     }
 
     /** 自动场景用来判断画面里有没有明显运动。 */
@@ -507,10 +525,12 @@ public class CameraController {
         flashKnown = false;
         minZoom = 1f;
         maxZoom = 1f;
+        scalerMax = 1f;
         zoom = 1f;
         zoomKnown = false;
         zoomRatioSupported = false;
         ratioMax = 1f;
+        halZoomCap = -1f;
         activeArray = null;
         focusRect = null;
         afAutoSupported = false;
@@ -562,6 +582,7 @@ public class CameraController {
             float sm = 1f;
             Float mz = c.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
             if (mz != null && mz > 1f) sm = Math.min(100f, mz);
+            scalerMax = sm;
             // API 30+ 的逻辑多摄变焦比例，可覆盖广角（<1×）与长焦
             float rl = 1f;
             float ru = 1f;
@@ -805,6 +826,11 @@ public class CameraController {
             if (jpegSink == null) return;
             stillRetried = true;
             startJpegTimeout(onError);
+            // 高倍变焦被拒时关闭 HAL 变焦，改由软件裁切补足，避免重试仍失败
+            if (halZoomCap < 0f) {
+                halZoomCap = 1f;
+                notifyZoomChanged();
+            }
             try {
                 if (session == null || device == null || stillSurface == null) {
                     throw new IllegalStateException("相机未就绪");
@@ -914,8 +940,10 @@ public class CameraController {
             applyParams(b, false);
             session.setRepeatingRequest(b.build(), previewCb, handler);
         } catch (Throwable t) {
-            // 参数被机型拒绝时退回全自动，否则预览会一直黑屏
+            // 参数被机型拒绝时退回全自动；同时关闭 HAL 变焦，避免裁切超出物理范围导致黑屏
             Log.w(TAG, "applyRepeating rejected, fallback auto", t);
+            halZoomCap = 1f;
+            notifyZoomChanged();
             startSafeRepeating(session);
         }
     }
@@ -949,6 +977,9 @@ public class CameraController {
         if (previewRetries == 0) {
             previewRetries = 1;
             Log.w(TAG, "no preview frame, retry with auto params");
+            // 先撤掉 HAL 变焦，超出的倍数由渲染层软件裁切接管，防止再次黑屏
+            halZoomCap = 1f;
+            notifyZoomChanged();
             if (startSafeRepeating(session)) {
                 scheduleWatchdog();
                 return;
@@ -1252,24 +1283,43 @@ public class CameraController {
             if (useRatio) {
                 try {
                     b.set(CaptureRequest.CONTROL_ZOOM_RATIO, hz);
+                    // Camera2 未设置的键会沿用上一次请求，必须复位裁切区域，
+                    // 否则两条变焦路径叠加后会超出物理范围并黑屏
+                    if (activeArray != null) {
+                        b.set(CaptureRequest.SCALER_CROP_REGION, activeArray);
+                    }
                 } catch (Throwable t) {
                     applyCropZoom(b, hz);
                 }
             } else {
                 applyCropZoom(b, hz);
+                if (zoomRatioSupported && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    try {
+                        b.set(CaptureRequest.CONTROL_ZOOM_RATIO, 1f);
+                    } catch (Throwable ignored) {
+                    }
+                }
             }
         } catch (Throwable ignored) {
         }
     }
 
-    /** 老设备用 SCALER_CROP_REGION 做数码变焦。 */
+    /** 老设备用 SCALER_CROP_REGION 做数码变焦；1× 时也要显式复位，避免沿用旧裁切。 */
     private void applyCropZoom(CaptureRequest.Builder b, float z) {
-        if (activeArray == null || z <= 1.001f) return;
+        if (activeArray == null) return;
         try {
-            int cw = Math.max(1, Math.round(activeArray.width() / z));
-            int ch = Math.max(1, Math.round(activeArray.height() / z));
-            int left = activeArray.left + (activeArray.width() - cw) / 2;
-            int top = activeArray.top + (activeArray.height() - ch) / 2;
+            int aw = activeArray.width();
+            int ah = activeArray.height();
+            if (z <= 1.001f) {
+                b.set(CaptureRequest.SCALER_CROP_REGION, activeArray);
+                return;
+            }
+            // 裁切区域不能小于设备声明的下限，留 0.5% 余量并向上取整，避免四舍五入越界
+            float safeZ = Math.min(z, scalerMax * 0.995f);
+            int cw = Math.min(aw, Math.max(1, (int) Math.ceil(aw / safeZ)));
+            int ch = Math.min(ah, Math.max(1, (int) Math.ceil(ah / safeZ)));
+            int left = activeArray.left + (aw - cw) / 2;
+            int top = activeArray.top + (ah - ch) / 2;
             b.set(CaptureRequest.SCALER_CROP_REGION,
                     new android.graphics.Rect(left, top, left + cw, top + ch));
         } catch (Throwable ignored) {
